@@ -40,7 +40,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
         OpenVikingCacheEntity::class,
         OpenVikingSyncStateEntity::class,
     ],
-    version = 39,
+    version = 40,
     exportSchema = false,
 )
 internal abstract class EtaDatabase : RoomDatabase() {
@@ -106,6 +106,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
                         MIGRATION_36_37,
                         MIGRATION_37_38,
                         MIGRATION_38_39,
+                        MIGRATION_39_40,
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
@@ -319,10 +320,21 @@ internal abstract class EtaDatabase : RoomDatabase() {
 
         // Both published v38 layouts enter here directly. Never infer a layout from user_version.
         internal val MIGRATION_38_39 = Migration(38, 39) { database ->
+            reconcileForkSchema(database)
+        }
+
+        // d626f0bed and f38dfbad1 both used v39. Only the former still has the
+        // retired tables. Let Room validate the result and write its own identity.
+        internal val MIGRATION_39_40 = Migration(39, 40) { database ->
+            if (hasTable(database, "roleplay_characters")) reconcileForkSchema(database)
+            HistoryPayloadMigration.repairLegacyInlineFields(database)
+        }
+
+        private fun reconcileForkSchema(database: SupportSQLiteDatabase) {
             createMindSchema(database)
             createTextChunkCleanup(database)
             createSubagentCleanup(database)
-            ForkSchemaMigration.migrateToV39(database)
+            ForkSchemaMigration.reconcile(database)
         }
 
         private fun createMindSchema(database: SupportSQLiteDatabase) {

@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class EtaDatabaseMigrationTest {
     @Test
-    fun migration6To39PreservesDataAndMovesCompleteConversationContext() {
+    fun migration6To40PreservesDataAndMovesCompleteConversationContext() {
         val context = RuntimeEnvironment.getApplication() as Context
         val databaseName = "migration-${UUID.randomUUID()}.db"
         createVersion6Database(context, databaseName)
@@ -50,6 +50,7 @@ class EtaDatabaseMigrationTest {
                 EtaDatabase.MIGRATION_36_37,
                 EtaDatabase.MIGRATION_37_38,
                 EtaDatabase.MIGRATION_38_39,
+                EtaDatabase.MIGRATION_39_40,
             )
             .build()
         try {
@@ -378,7 +379,7 @@ class EtaDatabaseMigrationTest {
     fun missingMigrationDoesNotEraseTheOriginalDatabase() = verifyUnsupportedVersion(5)
 
     @Test
-    fun unknownFutureVersionCannotBeDowngradedDestructively() = verifyUnsupportedVersion(40)
+    fun unknownFutureVersionCannotBeDowngradedDestructively() = verifyUnsupportedVersion(41)
 
     private fun verifyUnsupportedVersion(version: Int) {
         val context = RuntimeEnvironment.getApplication() as Context
@@ -413,20 +414,20 @@ class EtaDatabaseMigrationTest {
     }
 
     @Test
-    fun official30To39ValidatesWithoutReplacingUserTables() = verifyUpgrade(30)
+    fun official30To40PreservesRowsAndTriggers() = verifyUpgrade(30)
 
     @Test
-    fun oldFork31To39RepairsSkippedSourcesAndKeepsRemoteMemory() = verifyUpgrade(31)
+    fun oldFork31To40RepairsSkippedSourcesAndKeepsRemoteMemory() = verifyUpgrade(31)
 
     @Test
-    fun oldFork32To39DropsLegacyColumnsAndPreservesAllOrdinaryRows() = verifyUpgrade(32)
+    fun oldFork32To40DropsLegacyColumnsAndPreservesAllOrdinaryRows() = verifyUpgrade(32)
 
     @Test
-    fun fork37To39AddsMissingOutputOverrideAndPreservesAllOpenVikingRows() =
+    fun fork37To40AddsMissingOutputOverrideAndPreservesAllOpenVikingRows() =
         verifyUpgrade(37, fork = true)
 
     @Test
-    fun official37To39AddsRemoteMemoryAndPreservesExistingOutputOverride() =
+    fun official37To40AddsRemoteMemoryAndPreservesExistingOutputOverride() =
         verifyUpgrade(37, fork = false)
 
     @Test
@@ -438,10 +439,33 @@ class EtaDatabaseMigrationTest {
     @Test
     fun failedRoomValidationRollsBackAllV38Changes() = verifyUpgrade(38, fork = true, malformed = true)
 
-    private fun verifyUpgrade(start: Int, fork: Boolean = start == 31 || start == 32, malformed: Boolean = false) {
+    @Test
+    @Config(sdk = [34, 37])
+    fun d626f0bedV39UpgradesWithoutLosingMindOrRemoteMemory() = verifyUpgrade(39, fork = true)
+
+    @Test
+    @Config(sdk = [34, 37])
+    fun f38dfbad1V39PreservesAlreadyMigratedData() = verifyUpgrade(39, fork = true, cleanV39 = true)
+
+    @Test
+    @Config(sdk = [37])
+    fun failedV39MigrationPreservesOriginalIdentityAndData() = verifyUpgrade(39, fork = true, malformed = true)
+
+    @Test
+    @Config(sdk = [37])
+    fun failedCleanV39ValidationPreservesChunkReferencesAndData() =
+        verifyUpgrade(39, fork = true, malformed = true, cleanV39 = true)
+
+    private fun verifyUpgrade(
+        start: Int,
+        fork: Boolean = start == 31 || start == 32,
+        malformed: Boolean = false,
+        cleanV39: Boolean = false,
+    ) {
         val payload = """{"schema":"eta_compaction_v1","summary":"kept","covered_turns":3,"outcome":"succeeded"}"""
         val context = RuntimeEnvironment.getApplication() as Context
         val name = "upgrade-$start-${UUID.randomUUID()}.db"
+        val malformedTable = if (start == 39) "conversation_messages" else "provider_models"
         createVersion6Database(context, name)
         val configuration = SupportSQLiteOpenHelper.Configuration.builder(context)
             .name(name)
@@ -451,7 +475,7 @@ class EtaDatabaseMigrationTest {
                 override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
                     migrationsTo30().forEach { it.migrate(db) }
                     addRetiredSchemaAndUserRows(db)
-                    if (start == 38 && !fork) {
+                    if (start == 39 || (start == 38 && !fork)) {
                         EtaDatabase.MIGRATION_37_38.migrate(db)
                         db.execSQL("INSERT INTO mind_ingest_watermarks VALUES ('conv:conv-1','conversation','conv-1',10,4,'m','hash',1)")
                         db.execSQL("INSERT INTO mind_suppression_tombstones VALUES ('sha','all',3,5)")
@@ -477,7 +501,7 @@ class EtaDatabaseMigrationTest {
                         EtaDatabase.MIGRATION_34_35.migrate(db)
                         EtaDatabase.MIGRATION_35_36.migrate(db)
                         db.execSQL("UPDATE provider_models SET max_output_tokens = 8192 WHERE id = 'manual-id'")
-                        if (!fork || start == 38) {
+                        if (!fork || start >= 38) {
                             EtaDatabase.MIGRATION_36_37.migrate(db)
                             db.execSQL("UPDATE provider_models SET max_output_tokens_override = 4096 WHERE id = 'manual-id'")
                         }
@@ -495,9 +519,38 @@ class EtaDatabaseMigrationTest {
                         db.execSQL("INSERT INTO openviking_sync_state VALUES ('c',NULL,0,NULL,NULL,8,1)")
                     }
                     if (start == 32) addLegacyColumnsAndRows(db)
-                    if (malformed) db.execSQL("ALTER TABLE provider_models ADD COLUMN unknown_extension TEXT")
+                    if (start == 39) {
+                        // Both 4.0.3 builds have Mind + OpenViking, but only f38dfbad1 already
+                        // retired the old bindings and chunked imported history.
+                        db.execSQL(
+                            "INSERT INTO runtime_archive_events (id,archive_run_id,sort_index,event_json) " +
+                                "VALUES (7,'archive-1',1,'retained')"
+                        )
+                        db.execSQL(
+                            "INSERT INTO runtime_archive_runs (archive_run_id,run_id,handoff_id,handoff_source," +
+                                "handoff_payload,dismiss_entry_surface,ok,content,reasoning_content,transcript_json," +
+                                "user_image_previews_json,created_at,operation) VALUES " +
+                                "('retired','rewrite','h','test','{}',0,1,'','','[]','[]',1,'rewrite_reply')"
+                        )
+                        db.execSQL(
+                            "INSERT INTO runtime_archive_events (id,archive_run_id,sort_index,event_json) " +
+                                "VALUES (101,'retired',1,'discard')"
+                        )
+                        if (cleanV39) {
+                            EtaDatabase.MIGRATION_38_39.migrate(db)
+                            HistoryPayloadMigration.repairLegacyInlineFields(db)
+                        }
+                        db.execSQL(
+                            "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES (42,?)",
+                            arrayOf(if (cleanV39) CLEAN_V39_HASH else LEGACY_V39_HASH),
+                        )
+                    }
+                    if (malformed) {
+                        db.execSQL("ALTER TABLE $malformedTable ADD COLUMN unknown_extension TEXT")
+                        db.execSQL("UPDATE $malformedTable SET unknown_extension='keep-me'")
+                    }
                     if (start == 30 || start >= 37) {
-                        // These triggers disappear if any of the original tables are replaced.
+                        // Upgrading must preserve existing triggers, including on rebuilt tables.
                         val tables = listOf("conversations", "conversation_messages", "conversation_context_checkpoints",
                             "runtime_results", "provider_models") + if (fork) listOf("openviking_sessions",
                             "openviking_outbox", "openviking_operations", "openviking_cache", "openviking_injections",
@@ -515,26 +568,42 @@ class EtaDatabaseMigrationTest {
                 try {
                     val failure = runCatching { room.openHelper.writableDatabase }.exceptionOrNull()
                     check(failure != null && generateSequence(failure) { it.cause }.any {
-                        it.message.orEmpty().contains("provider_models")
-                    }) { "Expected Room schema validation failure: $failure" }
+                        it.message.orEmpty().contains(malformedTable)
+                    }) { "Expected upgrade to reject $malformedTable: $failure" }
                 } finally {
                     room.close()
                 }
                 context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
                     fun scalar(sql: String) = db.rawQuery(sql, null).use { check(it.moveToFirst()); it.getString(0) }
-                    assertEquals(38, db.version)
-                    assertEquals("3145728", scalar("SELECT length(roleplay_json) FROM conversations WHERE id='conv-enabled'"))
-                    assertEquals("3145728", scalar("SELECT length(card_json) FROM roleplay_characters WHERE id='old'"))
-                    assertEquals("3145728", scalar("SELECT length(content) FROM conversation_messages WHERE id='large'"))
-                    assertEquals("0", scalar("SELECT COUNT(*) FROM agent_text_chunks WHERE owner_id='large'"))
-                    assertEquals("0", scalar("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'mind_%'"))
+                    assertEquals(start, db.version)
+                    assertEquals("keep-me", scalar("SELECT unknown_extension FROM $malformedTable LIMIT 1"))
+                    assertEquals("ok", scalar("PRAGMA integrity_check"))
+                    if (start == 39) {
+                        assertEquals(if (cleanV39) CLEAN_V39_HASH else LEGACY_V39_HASH,
+                            scalar("SELECT identity_hash FROM room_master_table WHERE id=42"))
+                        assertEquals("hash", scalar("SELECT digest_sha256 FROM mind_ingest_watermarks WHERE conversation_id='conv-1'"))
+                    }
+                    if (cleanV39) {
+                        assertEquals(true, scalar("SELECT content FROM conversation_messages WHERE id='large'")
+                            .startsWith(ChunkedTextDao.REFERENCE_PREFIX))
+                        assertEquals("3145728", scalar("SELECT sum(length(content)) FROM agent_text_chunks " +
+                            "WHERE owner_table='conversation_messages' AND owner_id='large' AND field='content'"))
+                    } else {
+                        assertEquals("3145728", scalar("SELECT length(roleplay_json) FROM conversations WHERE id='conv-enabled'"))
+                        assertEquals("3145728", scalar("SELECT length(card_json) FROM roleplay_characters WHERE id='old'"))
+                        assertEquals("3145728", scalar("SELECT length(content) FROM conversation_messages WHERE id='large'"))
+                        assertEquals("0", scalar("SELECT COUNT(*) FROM agent_text_chunks WHERE owner_id='large'"))
+                    }
+                    if (start == 38) {
+                        assertEquals("0", scalar("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'mind_%'"))
+                    }
                     assertEquals("11", scalar("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'probe_%'"))
                     assertEquals("ABCD", scalar("SELECT hex(payload_cipher) FROM openviking_outbox"))
                 }
                 return
             }
             verifyMigratedDatabase(context, name, start, fork, payload)
-            // The migrated database already uses v39. Reopening must not require another migration.
+            // The migrated database already uses v40. Reopening must not require another migration.
             val reopened = EtaDatabase.openDatabase(context, name)
             try {
                 runBlocking(Dispatchers.IO) {
@@ -556,8 +625,16 @@ class EtaDatabaseMigrationTest {
         try {
             // Opening via Room invokes generated schema validation, including defaults, FKs and indices.
             val db = database.openHelper.writableDatabase
-            assertEquals(39, db.version)
+            assertEquals(40, db.version)
             fun scalar(sql: String) = db.query(sql).use { check(it.moveToFirst()); it.getString(0) }
+            assertEquals(CLEAN_V39_HASH, scalar("SELECT identity_hash FROM room_master_table WHERE id=42"))
+            assertEquals("ok", scalar("PRAGMA integrity_check"))
+            assertEquals("0", scalar("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'eta_old_%'"))
+            if (start == 39) {
+                assertEquals("1", scalar("SELECT count(*) FROM runtime_archive_events"))
+                assertEquals("retained", scalar("SELECT event_json FROM runtime_archive_events WHERE id=7"))
+                assertEquals("101", scalar("SELECT seq FROM sqlite_sequence WHERE name='runtime_archive_events'"))
+            }
             fun columns(table: String) = db.query("PRAGMA table_info($table)").use { cursor ->
                 buildSet { while (cursor.moveToNext()) add(cursor.getString(1)) }
             }
@@ -566,7 +643,7 @@ class EtaDatabaseMigrationTest {
             assertEquals("2", scalar("SELECT COUNT(*) FROM provider_models"))
             assertEquals(true, "max_output_tokens_override" in columns("provider_models"))
             assertEquals(true, "runtime_state_json" in columns("conversation_context_checkpoints"))
-            assertEquals(if (start == 38 || (start >= 37 && !fork)) "4096" else "unset",
+            assertEquals(if (start >= 38 || (start >= 37 && !fork)) "4096" else "unset",
                 scalar("SELECT COALESCE(max_output_tokens_override, 'unset') FROM provider_models WHERE id='manual-id'"))
             if (start >= 37) {
                 assertEquals("8192", scalar("SELECT max_output_tokens FROM provider_models WHERE id='manual-id'"))
@@ -608,7 +685,7 @@ class EtaDatabaseMigrationTest {
             assertEquals("8192", scalar("SELECT max(length(content)) FROM agent_text_chunks WHERE owner_id='large'"))
             assertEquals(true, scalar("SELECT content FROM conversation_messages WHERE id='large'")
                 .startsWith(ChunkedTextDao.REFERENCE_PREFIX))
-            if (start == 38 && !fork) {
+            if (start == 39 || (start == 38 && !fork)) {
                 assertEquals("hash", scalar("SELECT digest_sha256 FROM mind_ingest_watermarks WHERE conversation_id='conv-1'"))
                 assertEquals("all", scalar("SELECT scope FROM mind_suppression_tombstones WHERE fingerprint_sha256='sha'"))
                 assertEquals("slug", scalar("SELECT brief_slug FROM mind_proactive_dispatches WHERE id='d'"))
@@ -617,6 +694,7 @@ class EtaDatabaseMigrationTest {
             EtaDatabase.MIGRATION_36_37.migrate(db)
             EtaDatabase.MIGRATION_37_38.migrate(db)
             EtaDatabase.MIGRATION_38_39.migrate(db)
+            EtaDatabase.MIGRATION_39_40.migrate(db)
             db.query("PRAGMA foreign_key_check").use { assertEquals(false, it.moveToFirst()) }
             runBlocking(Dispatchers.IO) {
                 val dao = database.conversationDao()
@@ -818,6 +896,8 @@ class EtaDatabaseMigrationTest {
     }
 
     private companion object {
+        const val LEGACY_V39_HASH = "4245a735e078a4359dd7289802cbb65a"
+        const val CLEAN_V39_HASH = "a797b5a18d2d956fdb665c852414233f"
         val LARGE_UNICODE = """["${"文".repeat(8189)}${"😺🌿".repeat(9_000)}"]"""
 
         fun providerModelInsert(id: String, modelId: String, builtIn: Int, sortOrder: Int): String =

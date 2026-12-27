@@ -35,7 +35,7 @@ internal object ForkSchemaMigration {
         }
     }
 
-    fun migrateToV39(db: SupportSQLiteDatabase) {
+    fun reconcile(db: SupportSQLiteDatabase) {
         // The v4.0.1 fork already used user_version 37 and skips the official 36 -> 37 step.
         ensureOutputOverride(db)
         val hadKind = "kind" in db.columns("conversations")
@@ -87,20 +87,120 @@ internal object ForkSchemaMigration {
             "OR (owner_table='conversations' AND field IN ('roleplay','revisions'))")
         db.execSQL("DROP TABLE IF EXISTS roleplay_characters")
         db.execSQL("DROP TABLE IF EXISTS roleplay_user_persona")
-        db.dropColumns("conversations", "kind", "roleplay_json", "revisions_json")
-        db.dropColumns("conversation_messages", "origin", "origin_label", "proactive_meta_json")
-        db.dropColumns("runtime_results", "origin", "origin_label", "proactive_meta_json")
+        // Foreign key cascades may be disabled until Room finishes opening the file.
+        for ((table, key) in listOf("runtime_archive" to "archive_run_id", "runtime_inflight" to "run_id")) {
+            db.execSQL(
+                "DELETE FROM ${table}_events WHERE $key IN " +
+                    "(SELECT $key FROM ${table}_runs WHERE operation='rewrite_reply')"
+            )
+        }
         for (table in listOf("runtime_results", "runtime_archive_runs", "runtime_inflight_runs")) {
             db.execSQL("DELETE FROM $table WHERE operation='rewrite_reply'")
-            db.dropColumns(table, "rewrite_target_message_id")
         }
-        HistoryPayloadMigration.repairLegacyInlineFields(db)
+        removeRetiredColumns(db)
     }
 
-    // Android 14+ ships SQLite with DROP COLUMN. SQLite copies only retained fields internally,
-    // preserving row ids, dependent rows, triggers and indices without a CursorWindow round-trip.
-    private fun SupportSQLiteDatabase.dropColumns(table: String, vararg retired: String) {
-        val present = columns(table)
-        retired.filter { it in present }.forEach { execSQL("ALTER TABLE $table DROP COLUMN $it") }
+    private fun removeRetiredColumns(db: SupportSQLiteDatabase) {
+        val provenance = setOf("origin", "origin_label", "proactive_meta_json")
+        val rewrite = setOf("rewrite_target_message_id")
+        val conversation = setOf("kind", "roleplay_json", "revisions_json")
+        if (db.columns("conversations").any { it in conversation }) {
+            db.rebuild(
+                "conversations" to conversation,
+                "conversation_context_checkpoints" to emptySet(),
+                "conversation_messages" to provenance,
+            )
+        } else if (db.columns("conversation_messages").any { it in provenance }) {
+            db.rebuild("conversation_messages" to provenance)
+        }
+        if (db.columns("runtime_results").any { it in provenance || it in rewrite }) {
+            db.rebuild("runtime_results" to provenance + rewrite)
+        }
+        for (kind in listOf("archive", "inflight")) {
+            val runs = "runtime_${kind}_runs"
+            if (db.columns(runs).any { it in rewrite }) {
+                db.rebuild(runs to rewrite, "runtime_${kind}_events" to emptySet())
+            }
+        }
     }
+
+    // Keep parent and children together so foreign key cascades cannot remove
+    // live data. Copy only retained columns in SQLite, even on older engines
+    // without DROP COLUMN. Install indexes and triggers after the copy.
+    private fun SupportSQLiteDatabase.rebuild(vararg tables: Pair<String, Set<String>>) {
+        val objects = tables.flatMap { (table, _) ->
+            query(
+                "SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') " +
+                    "AND sql IS NOT NULL ORDER BY rowid",
+                arrayOf(table),
+            ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+        }
+        for ((table, _) in tables.reversed()) {
+            execSQL("ALTER TABLE $table RENAME TO eta_old_$table")
+        }
+        for ((table, retired) in tables) {
+            execSQL("CREATE TABLE $table (${RETAINED_SCHEMA.getValue(table)})")
+            val retained = columns(table)
+            check(columns("eta_old_$table") - retired == retained) { "Unexpected columns in $table" }
+            val events = table.endsWith("_events")
+            val fields = if (events) retained.joinToString() else "rowid, " + retained.joinToString()
+            execSQL("INSERT INTO $table ($fields) SELECT $fields FROM eta_old_$table")
+            if (events) {
+                // An event id can be higher than the largest row still present.
+                execSQL(
+                    "UPDATE sqlite_sequence SET seq = max(seq, coalesce(" +
+                        "(SELECT seq FROM sqlite_sequence WHERE name='eta_old_$table'), 0)) WHERE name='$table'"
+                )
+            }
+        }
+        for ((table, _) in tables.reversed()) execSQL("DROP TABLE eta_old_$table")
+        objects.forEach { execSQL(it) }
+    }
+
+    // Frozen target definitions for the v38/v39 layouts. Any unrecognised
+    // columns abort the transaction rather than being discarded during a copy.
+    private val RETAINED_SCHEMA = mapOf(
+        "conversations" to """id TEXT NOT NULL, title TEXT NOT NULL, thinking_enabled INTEGER NOT NULL,
+            reasoning_effort TEXT NOT NULL DEFAULT 'default', history_json TEXT NOT NULL,
+            applied_runtime_run_ids_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL, model_id TEXT, is_pinned INTEGER NOT NULL DEFAULT 0,
+            project_id TEXT, PRIMARY KEY(id)""",
+        "conversation_context_checkpoints" to """conversation_id TEXT NOT NULL, history_json TEXT NOT NULL,
+            journal_json TEXT NOT NULL DEFAULT '', runtime_state_json TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(conversation_id),
+            FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON UPDATE NO ACTION ON DELETE CASCADE""",
+        "conversation_messages" to """id TEXT NOT NULL, conversation_id TEXT NOT NULL, sort_index INTEGER NOT NULL,
+            type TEXT NOT NULL, content TEXT NOT NULL, images_json TEXT NOT NULL,
+            is_edited INTEGER NOT NULL DEFAULT 0, render_markdown INTEGER, context_tokens INTEGER,
+            input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, cached_tokens INTEGER,
+            cache_write_tokens INTEGER, compaction_archive_id TEXT, step_count INTEGER, llm_ms INTEGER,
+            tool_ms INTEGER, ttft_ms INTEGER, ttft_steps INTEGER, decode_ms INTEGER, decode_tokens INTEGER,
+            elapsed_seconds INTEGER, tool_name TEXT, tool_status TEXT, arguments_summary TEXT,
+            result_summary TEXT, image_count INTEGER NOT NULL, tools_json TEXT NOT NULL,
+            sources_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(id),
+            FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON UPDATE NO ACTION ON DELETE CASCADE""",
+        "runtime_results" to """run_id TEXT NOT NULL, handoff_id TEXT NOT NULL, handoff_source TEXT NOT NULL,
+            handoff_payload TEXT NOT NULL, dismiss_entry_surface INTEGER NOT NULL, ok INTEGER NOT NULL,
+            content TEXT NOT NULL, error TEXT, reasoning_content TEXT NOT NULL,
+            transcript_json TEXT NOT NULL, context_snapshot_json TEXT NOT NULL DEFAULT '',
+            operation TEXT NOT NULL DEFAULT 'chat', created_at INTEGER NOT NULL, PRIMARY KEY(run_id)""",
+        "runtime_archive_runs" to """archive_run_id TEXT NOT NULL, run_id TEXT NOT NULL, handoff_id TEXT NOT NULL,
+            handoff_source TEXT NOT NULL, handoff_payload TEXT NOT NULL,
+            dismiss_entry_surface INTEGER NOT NULL, ok INTEGER NOT NULL, content TEXT NOT NULL, error TEXT,
+            reasoning_content TEXT NOT NULL, transcript_json TEXT NOT NULL,
+            context_snapshot_json TEXT NOT NULL DEFAULT '', operation TEXT NOT NULL DEFAULT 'chat',
+            user_image_previews_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+            PRIMARY KEY(archive_run_id)""",
+        "runtime_archive_events" to """id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, archive_run_id TEXT NOT NULL,
+            sort_index INTEGER NOT NULL, event_json TEXT NOT NULL,
+            FOREIGN KEY(archive_run_id) REFERENCES runtime_archive_runs(archive_run_id) ON UPDATE NO ACTION ON DELETE CASCADE""",
+        "runtime_inflight_runs" to """transcript_json TEXT NOT NULL DEFAULT '[]', run_id TEXT NOT NULL,
+            owner_instance_id TEXT NOT NULL, context_snapshot_json TEXT NOT NULL DEFAULT '',
+            operation TEXT NOT NULL DEFAULT 'chat', handoff_id TEXT NOT NULL, handoff_source TEXT NOT NULL,
+            handoff_payload TEXT NOT NULL, dismiss_entry_surface INTEGER NOT NULL,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(run_id)""",
+        "runtime_inflight_events" to """id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, run_id TEXT NOT NULL,
+            sort_index INTEGER NOT NULL, event_json TEXT NOT NULL,
+            FOREIGN KEY(run_id) REFERENCES runtime_inflight_runs(run_id) ON UPDATE NO ACTION ON DELETE CASCADE""",
+    )
 }

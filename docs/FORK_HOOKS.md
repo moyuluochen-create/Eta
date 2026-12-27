@@ -1,6 +1,6 @@
 # Eta v4.0.3 二开集成说明
 
-本分支面向系统级 Android Agent。[安装包与校验](../dist/README.md) · [多设备管理](REMOTE_DEVICES.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+本分支面向系统级 Android Agent。[历史安装包与校验](../dist/README.md) · [多设备管理](REMOTE_DEVICES.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
 ## 开始使用
 
@@ -70,7 +70,7 @@ git diff --stat 9ab14c1bd HEAD -- app/src
 
 ## 数据库升级与备份
 
-两个 v38 数据库结构不同。新库为 Room v39。迁移在 SQLite 事务内按表、列和索引判断缺项。现有模型上下文窗口、输出上限和普通会话数据沿用原值。新建模型使用官方目录默认值。
+新库为 Room v40。官方与旧二开的 v38 结构不同，二开的两个 v39 也有结构冲突。Android 应用版本仍为 4.0.3，数据库版本独立递增。迁移在 SQLite 事务内按表、列和索引判断缺项。现有模型上下文窗口、输出上限和普通会话数据沿用原值。新建模型使用官方目录默认值。
 
 | 来源 | 迁移内容 |
 | --- | --- |
@@ -78,8 +78,16 @@ git diff --stat 9ab14c1bd HEAD -- app/src
 | 官方 v37、v38 | 保留已有 Mind 水位、抑制记录、主动推送与审批数据。按需建立缺少的表和字段。 |
 | 旧二开 v31、v32 | 修复版本号碰撞跳过的列、项目索引与输出上限。先清理旧个人助理的从属记录，保留普通记录。 |
 | 旧二开 v37、v38 | 保留运行检查点与六张 OpenViking 表，补齐 Mind 表、输出覆盖字段及清理触发器。 |
+| 二开 v39 `d626f0bed` | 清理旧绑定、改写记录和已退役的表列，保留普通历史、Mind 与 OpenViking 数据。 |
+| 二开 v39 `f38dfbad1` | 保留已清理的表结构和已分块的内容，修复遗漏的超长字段。 |
 
-已退役的绑定、改写和人设表列在数据库内部删除。原有可见对话按普通历史保留，作废旧绑定的运行前缀，记录已读水位，避免导入时回扫。升级使用 Android 14+ SQLite 支持的 `DROP COLUMN`，不把大正文送入 CursorWindow。历史上未分块的长消息、运行检查点、MCP 工具和子智能体长字段也会以 SQLite 子串补齐分块。迁移前后检查字节总数，按 UTF-16 长度生成可读引用。Room 校验迁移后的结构和索引。找不到迁移路径、版本超前、已有表却未标版本或数据库损坏时，拒绝以空库覆盖。请保留原库并用兼容版本恢复。
+### 修复 4.0.3 覆盖安装后无法启动
+
+`d626f0bed` 的 Room 标识为 `4245a735e078a4359dd7289802cbb65a`，`f38dfbad1` 为 `a797b5a18d2d956fdb665c852414233f`。两者均为 v39，用后者覆盖前者时，Room 会跳过升级并在验证标识时抛出异常。v40 注册了 `MIGRATION_39_40`，让两种旧库都经过 Room 的事务和结构校验。v40 的实体与 `f38dfbad1` 相同，因此校验成功后 Room 写入的标识仍为 `a797b5a18d2d956fdb665c852414233f`。无需手动修改 `room_master_table` 或清除应用数据。
+
+迁移在 SQLite 内按列复制需要清理的表及其从表，保留行标识、自增序号、索引和触发器。可见对话按普通历史保留，作废旧绑定的运行前缀并记录已读水位，防止回扫。缺少迁移路径、版本超前、遇到未知列或结构校验失败时保留原库。遇到无法打开的旧库，请保留应用数据，切勿卸载或清除存储。
+
+存量长消息、运行检查点、运行中和归档的事件、MCP 工具与子智能体字段在 SQLite 内按 UTF-8 边界分块。每段最多 8192 字节，避免长正文占满单个 CursorWindow。迁移核对分块字节总数，按 UTF-16 长度生成引用，只替换对应内联大字段留下的过期分块。
 
 **数据库原地升级与手动导入备份的范围不同。** 原地升级保留模型、对话、消息、MCP、定时任务、Mind 以及 OpenViking 的会话、发件队列、操作记录、冻结注入、缓存和同步状态。用户导出的 JSON 延续官方备份范围并包含配方和提示词配置，可能含模型服务商 API Key 和旧本地记忆，请妥善保管。导入忽略旧扩展字段，停用当前 OpenViking 同步并清除其本机队列和缓存，不删除远端资料。有活动同步租约时拒绝清理。导入不会自动启用备份中的本地记忆，导出时停用的文件仅供手动管理。Mind 的历史会话水位在恢复后前移。
 
@@ -95,8 +103,13 @@ git diff --stat 9ab14c1bd HEAD -- app/src
 | v32 | — | `4c2f032d2` |
 | v37 | `043e9e955` | `c78f1a84c` |
 | v38 | `9ab14c1bd` | `29f32b376` |
+| v39 | — | `d626f0bed`、`f38dfbad1` |
 
-八个库均通过 Room 结构验证、SQLite 完整性与外键检查。各版本样本都有含中文和表情的 390 万字节消息。另按原版本支持范围写入大于 2 MiB 的 MCP 工具清单和运行状态、模型配置、定时任务、Mind 数据和六张 OpenViking 表记录。迁移后通过 DAO 回读长字段，核对行数和删除触发器。未知版本、异常结构回滚另有仓库内单测。
+十个库均通过 Room 结构验证、SQLite 完整性与外键检查。各版本样本都有含中文和表情的 390 万字节消息。另按原版本支持范围写入大于 2 MiB 的 MCP 工具清单和运行状态、模型配置、定时任务、Mind 数据和六张 OpenViking 表记录。迁移后通过 DAO 回读长字段，核对行数和删除触发器。未知版本、异常结构回滚另有仓库内单测。
+
+在 Android 17 系统模拟器（API 37、x86_64、SQLite 3.50.6）上，独立测试程序直接调用应用的 `EtaDatabase.openDatabase`。先用 `f38dfbad1` 复现旧版 v39 的标识冲突，确认失败后原库仍为 v39，再用修复版打开同一个文件。十份历史样本均升级至 v40，两份 v39 样本关闭后再次打开也通过了校验。该测试覆盖数据库启动路径，未安装整包或访问用户设备。
+
+同一模拟器上，分别在两种 v39 样本的消息表中加入未知列，验证迁移中途失败和最终结构校验失败都能回滚。另将两份样本的版本号分别改为 v5 和 v41，确认拒绝打开。四次失败后取回数据库，逐表比对结构和每一行内容，原有数据、版本和 Room 标识均保持不变。
 
 另外用 `29f32b376` 的请求模型、发件队列和缓存代码生成加密记录，分别写入四个旧二开版本的六张表。每份样本有两条处于发送中状态的消息和一条待发消息。升级后用原测试密钥解密，旧消息、会话标识、冻结内容和静态指令均可读。v31、v32、v37 用测试接收器校验顺序和条数。v38 经 HTTPS 发给 0.6.0 实例，三条消息全部确认、归档并完成抽取，另一个客户端成功读回偏好。该项验证假定设备保有原密钥，不能恢复已丢失的 Android Keystore 密钥。
 
@@ -116,4 +129,4 @@ git diff --stat 9ab14c1bd HEAD -- app/src
 ./gradlew :app:lintDebug :app:lintRelease :app:assembleDebug :app:assembleRelease
 ```
 
-回归重点为 `MemoryPolicyTest`、`MindSignalAndPlannerGateTest`、`ProactiveActionGateTest`、`PrivateMemoryFilesTest`、`OpenViking*Test`、`EtaBackupRepositoryTest` 与 `EtaDatabaseMigrationTest`。测试覆盖后端和 Mind 的六种组合、关停与切换、代理请求边界、图片重试、旧备份、八条升级路径和未知版本拒绝。安装包校验步骤见 [dist](../dist/README.md)。
+回归重点为 `MemoryPolicyTest`、`MindSignalAndPlannerGateTest`、`ProactiveActionGateTest`、`PrivateMemoryFilesTest`、`OpenViking*Test`、`EtaBackupRepositoryTest`、`EtaDatabaseMigrationTest` 与 `UpgradePayloadTest`。测试覆盖后端和 Mind 的六种组合、关停与切换、代理请求边界、图片重试、旧备份、十条升级路径和未知版本拒绝。[dist](../dist/README.md) 中的历史安装包仍为 v39，未包含当前源码修复。

@@ -151,6 +151,9 @@ internal interface RuntimeRunDao : ChunkedTextDao {
         }
     }
 
+    @Query("DELETE FROM agent_text_chunks WHERE owner_table = :table AND owner_id = :owner AND field LIKE 'event:%'")
+    suspend fun deleteEventChunks(table: String, owner: String)
+
     @Query("DELETE FROM runtime_archive_events WHERE archive_run_id = :archiveRunId")
     suspend fun deleteArchivedEvents(archiveRunId: String)
 
@@ -172,6 +175,7 @@ internal interface RuntimeRunDao : ChunkedTextDao {
         events: List<RuntimeArchiveEventEntity>,
     ) {
         deleteArchivedEvents(run.archiveRunId)
+        deleteEventChunks("runtime_archive_runs", run.archiveRunId)
         upsertArchivedRun(run)
         if (events.isNotEmpty()) {
             insertArchivedEvents(events)
@@ -195,7 +199,11 @@ internal interface RuntimeRunDao : ChunkedTextDao {
     suspend fun inFlightRunRows(): List<RuntimeInFlightRunWithEvents>
 
     @Transaction
-    suspend fun inFlightRuns(): List<RuntimeInFlightRunWithEvents> = inFlightRunRows().map { it.copy(run = restoreInFlightRun(it.run)) }
+    suspend fun inFlightRuns(): List<RuntimeInFlightRunWithEvents> = inFlightRunRows().map { stored ->
+        stored.copy(run = restoreInFlightRun(stored.run), events = stored.events.map { event ->
+            event.copy(eventJson = restoreText("runtime_inflight_runs", event.runId, "event:${event.sortIndex}", event.eventJson))
+        })
+    }
 
     @Upsert
     suspend fun upsertInFlightRunRow(run: RuntimeInFlightRunEntity)
@@ -209,7 +217,7 @@ internal interface RuntimeRunDao : ChunkedTextDao {
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertInFlightEvent(event: RuntimeInFlightEventEntity)
+    suspend fun insertInFlightEventRow(event: RuntimeInFlightEventEntity)
 
     @Query("SELECT handoff_payload FROM runtime_inflight_runs WHERE run_id = :runId")
     suspend fun inFlightHandoffPayload(runId: String): String?
@@ -235,12 +243,15 @@ internal interface RuntimeRunDao : ChunkedTextDao {
     @Transaction
     suspend fun replaceInFlightRun(run: RuntimeInFlightRunEntity) {
         deleteInFlightEvents(run.runId)
+        deleteEventChunks("runtime_inflight_runs", run.runId)
         upsertInFlightRun(run)
     }
 
     @Transaction
     suspend fun appendInFlightEvent(event: RuntimeInFlightEventEntity, updatedAt: Long) {
-        insertInFlightEvent(event)
+        insertInFlightEventRow(event.copy(eventJson = storeText(
+            "runtime_inflight_runs", event.runId, "event:${event.sortIndex}", event.eventJson,
+        )))
         touchInFlightRun(event.runId, updatedAt)
     }
 }

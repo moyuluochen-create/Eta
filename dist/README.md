@@ -1,4 +1,8 @@
-# Eta v4.0.3 安装与校验
+# Eta v4.0.3 历史安装包与校验
+
+> **本目录的两个 APK 来自 `f38dfbad1`，仍使用 Room v39，未包含本分支的 v40 升级修复。** 如果覆盖安装后已经闪退，请保留应用和数据，等待使用原签名的修复包。请勿将这里的旧包作为修复版安装，也不要卸载应用或清除存储。参见[数据库升级说明](../docs/FORK_HOOKS.md#修复-403-覆盖安装后无法启动)。
+
+下列文件、散列和验证结果仅对应 `f38dfbad1` 的历史构建。
 
 Android 14 或以上，ARM64。保留官方版本号 4.0.3 与 versionCode 2026122601。
 
@@ -38,7 +42,7 @@ apksigner verify --verbose --print-certs Eta-v4.0.3-signed.apk
 zipalign -c -P 16 4 Eta-v4.0.3-signed.apk
 ```
 
-## 本次验证
+## 历史构建验证
 
 - Debug、Release 各运行 3028 个单元测试，均含 142 个 POSIX 用例，零失败、零错误、零跳过。构建与复验命令见[二开说明](../docs/FORK_HOOKS.md)。
 - 在打包后的 Manifest、DEX 和资源表中核对后台同步服务的绑定权限、记忆后端、四个 Mind 工具、OpenViking 接口及已移除的旧入口。七份提示词预设逐字节匹配源码。
