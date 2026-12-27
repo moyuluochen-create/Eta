@@ -1,5 +1,8 @@
 package io.github.mangi.eta.ui.state.composer
 
+import io.github.mangi.eta.data.model.MemoryBackend
+import io.github.mangi.eta.data.model.MemoryPolicy
+
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
 import io.github.mangi.eta.ui.model.ComposerEditorSnapshot
@@ -135,7 +138,7 @@ class ComposerAutocompleteControllerTest {
                     ),
                     ConversationReferenceProvider(),
                     McpReferenceProvider { servers },
-                    MindVaultReferenceProvider { emptyList() },
+                    MindVaultReferenceProvider(policy = { MemoryPolicy(MemoryBackend.LOCAL, true) }) { emptyList() },
                 ),
                 loadEnabledMcpServers = { servers },
             ),
@@ -263,7 +266,7 @@ class ComposerAutocompleteControllerTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val controller = ComposerAutocompleteController(
             scope = scope,
-            registry = ComposerSuggestionRegistry(listOf(MindVaultReferenceProvider { emptyList() })),
+            registry = ComposerSuggestionRegistry(listOf(MindVaultReferenceProvider(policy = { MemoryPolicy(MemoryBackend.LOCAL, true) }) { emptyList() })),
             queryContextProvider = { ComposerQueryContext() },
             ioDispatcher = Dispatchers.Unconfined,
             ioDebounceMs = 0L,

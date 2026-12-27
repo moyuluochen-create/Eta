@@ -1,5 +1,7 @@
 package io.github.mangi.eta.data.repository
 
+import io.github.mangi.eta.data.model.MemoryBackend
+
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.data.datastore.SettingsDataStore
 import io.github.mangi.eta.data.model.AppearanceAccentColor
@@ -33,7 +35,7 @@ class AppearanceSettingsRepositoryTest {
                 it.copy(
                     selectedProviderId = providerId,
                     selectedModelId = modelId,
-                    memoryEnabled = false,
+                    memoryBackend = MemoryBackend.OFF,
                 )
             }
             AppearanceSettingsRepository.update(appearance)
@@ -42,7 +44,7 @@ class AppearanceSettingsRepositoryTest {
             val after = SettingsDataStore.settings()
             assertEquals(providerId, after.selectedProviderId)
             assertEquals(modelId, after.selectedModelId)
-            assertEquals(false, after.memoryEnabled)
+            assertEquals(MemoryBackend.OFF, after.memoryBackend)
         } finally {
             SettingsDataStore.updateSettings { before }
         }

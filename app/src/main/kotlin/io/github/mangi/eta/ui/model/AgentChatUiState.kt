@@ -5,10 +5,7 @@ import io.github.mangi.eta.agent.model.AgentContextReference
 import io.github.mangi.eta.agent.model.AgentExplicitSkillInvocation
 import io.github.mangi.eta.agent.model.AgentFileReference
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
-import io.github.mangi.eta.agent.roleplay.RoleplayBinding
-import io.github.mangi.eta.agent.roleplay.RoleplayMessageState
 import io.github.mangi.eta.data.model.ReasoningEffort
-import io.github.mangi.eta.ui.components.RoleplayChatUi
 
 @Immutable
 internal data class AgentChatUiState(
@@ -29,10 +26,6 @@ internal data class AgentChatUiState(
     val focusInputOnSync: Boolean = true,
     val appliedRuntimeRunIds: List<String> = emptyList(),
     val messageEdit: MessageEditUiState? = null,
-    val roleplay: RoleplayBinding? = null,
-    val roleplayMessages: RoleplayMessageState = RoleplayMessageState(),
-    /** 窗口外但参与正文修订的同批消息原文；仅按需加载，不写入会话元数据。 */
-    val roleplayOriginalContents: Map<String, String> = emptyMap(),
     /** 会话最近一次发送使用的本地 Model.id；null 表示尚未绑定，跟随默认模型。 */
     val modelId: String? = null,
     /** 未打开的会话仅保留侧栏预览，不能把占位状态写回消息和上下文。 */
@@ -44,9 +37,6 @@ internal data class AgentChatUiState(
     val earlierStatsPrefix: SessionStatsPrefixState = SessionStatsPrefixState.Empty,
     /** 活跃 run 当前段尚未落盘到消息气泡的在途累计统计。 */
     val liveTurnUsage: LiveTurnUsageUi? = null,
-    val conversationCharacterId: String? = null,
-    val conversationCharacterName: String? = null,
-    val conversationCharacterAvatarPath: String? = null,
     val proactiveLead: ProactiveConversationLeadUi? = null,
     val quietDeskDispatches: List<ProactiveDispatchUi> = emptyList(),
     val focusOverview: QuietDeskFocusOverviewUi = QuietDeskFocusOverviewUi(),
@@ -64,12 +54,15 @@ sealed interface AgentChatMessageUi {
     val id: String
 }
 
+enum class UserMessageOrigin { Human, BackgroundJob }
+
 @Immutable
 data class UserMessageUi(
     override val id: String,
     val content: String,
     val images: List<String> = emptyList(),
     val isEdited: Boolean = false,
+    val origin: UserMessageOrigin = UserMessageOrigin.Human,
 ) : AgentChatMessageUi
 
 @Immutable
@@ -85,9 +78,6 @@ data class AgentMessageUi(
     val isStreaming: Boolean = false,
     val renderMarkdown: Boolean = true,
     val usage: TokenUsageUi? = null,
-    val characterEditable: Boolean = false,
-    val candidateCount: Int = 1,
-    val selectedCandidate: Int = 0,
     val sources: List<MessageSourceUi> = emptyList(),
 ) : AgentChatMessageUi
 
@@ -282,11 +272,5 @@ data class MessageEditUiState(
     val previousImages: List<PendingImageUi>,
     val previousFileReferences: List<PendingFileReferenceUi>,
     val hasLaterTurns: Boolean,
-    val preserveFollowingMessages: Boolean = false,
     val previousInlineTokens: List<ComposerInlineToken> = emptyList(),
 )
-
-/** 角色对话在界面上的身份投影；普通对话返回 null。 */
-internal fun AgentChatHomeUiState.roleplayChatUi(): RoleplayChatUi? = roleplay?.let {
-    RoleplayChatUi(characterName = it.characterName, avatarPath = it.avatarPath, userName = it.userName)
-}

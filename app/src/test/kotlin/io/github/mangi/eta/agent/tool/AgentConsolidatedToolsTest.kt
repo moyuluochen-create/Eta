@@ -94,7 +94,7 @@ class AgentConsolidatedToolsTest {
             deviceSensitiveActionTools = true,
             skillGitHubDiscovery = true,
             skillGitHubInstall = true,
-            memoryTools = true,
+            memoryTools = true, mindTools = true,
             capabilities = AgentToolCapabilities(
                 rootAvailable = true,
                 lsposedAvailable = true,
@@ -375,7 +375,7 @@ class AgentConsolidatedToolsTest {
             deviceSensitiveActionTools = true,
             skillGitHubDiscovery = true,
             skillGitHubInstall = true,
-            memoryTools = true,
+            memoryTools = true, mindTools = true,
             capabilities = AgentToolCapabilities(rootAvailable = true, lsposedAvailable = true),
         )
         val names = full.toolNames()

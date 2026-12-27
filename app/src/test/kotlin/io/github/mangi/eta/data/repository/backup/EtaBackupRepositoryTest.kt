@@ -1,6 +1,11 @@
 package io.github.mangi.eta.data.repository.backup
 
+import io.github.mangi.eta.agent.prompt.PromptCustomization
+import io.github.mangi.eta.agent.prompt.PromptCustomizationStore
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
+import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.datastore.SettingsDataStore
+import io.github.mangi.eta.data.repository.PromptCustomizationRepository
 import io.github.mangi.eta.data.db.ConversationContextCheckpointEntity
 import io.github.mangi.eta.data.db.ConversationEntity
 import io.github.mangi.eta.data.db.ConversationMessageEntity
@@ -14,12 +19,6 @@ import io.github.mangi.eta.data.model.Model
 import io.github.mangi.eta.data.model.withApiKey
 import io.github.mangi.eta.data.provider.BuiltinProviders
 import io.github.mangi.eta.data.provider.OfficialModelCatalog
-import io.github.mangi.eta.agent.roleplay.CharacterCardCodec
-import io.github.mangi.eta.agent.roleplay.RoleplayBinding
-import io.github.mangi.eta.agent.roleplay.RoleplayMessageLink
-import io.github.mangi.eta.agent.roleplay.RoleplayMessageState
-import io.github.mangi.eta.agent.roleplay.RoleplayReplyRevision
-import io.github.mangi.eta.agent.roleplay.UserPersona
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.Base64
@@ -39,10 +38,12 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import io.github.mangi.eta.data.repository.AgentMemoryException
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
-import io.github.mangi.eta.data.repository.CharacterMemoryRepository
-import io.github.mangi.eta.data.repository.CharacterRepository
+import io.github.mangi.eta.data.repository.AgentToolRecipeRepository
+import io.github.mangi.eta.data.model.ToolRecipe
+import io.github.mangi.eta.data.model.ToolRecipeStep
 import io.github.mangi.eta.data.repository.ModelRepository
 import io.github.mangi.eta.data.repository.ProviderRepository
+import org.json.JSONObject
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -53,6 +54,7 @@ class EtaBackupRepositoryTest {
     fun setUp() {
         EtaDatabase.closeForTests()
         context.deleteDatabase("eta.db")
+        Prefs.initLocal(context)
         SettingsDataStore.init(context)
         runBlocking {
             SettingsDataStore.setSelection(null, null)
@@ -60,6 +62,81 @@ class EtaBackupRepositoryTest {
         }
         ProviderRepository.init(context)
         AgentMemoryRepository.init(context)
+    }
+
+    @Test
+    fun promptProfileBackupRestoresOverridesAndHistoryAndOlderBackupsKeepLocalEdits() = runBlocking {
+        val original = PromptCustomizationRepository.read()
+        val base = SystemPromptSegment.BASE.id
+        val customization = PromptCustomization()
+            .edit(enabled = true, segmentOverrides = mapOf(base to "第一版"))
+            .edit(segmentOverrides = mapOf(base to "Second version", SystemPromptSegment.SKILLS.id to ""))
+        val local = customization.resetToDefault()
+        val output = ByteArrayOutputStream()
+        try {
+            assertTrue(PromptCustomizationStore.save(customization))
+            EtaBackupRepository.export(context, output)
+            val backup = output.toByteArray()
+            assertTrue(PromptCustomizationStore.save(local))
+            val updateBeforeRestore = PromptCustomizationStore.updates.value
+
+            EtaBackupRepository.inspect(context, ByteArrayInputStream(backup))
+            EtaBackupRepository.import(context, ByteArrayInputStream(backup))
+            assertEquals(customization, PromptCustomizationStore.load())
+            assertTrue(PromptCustomizationStore.updates.value > updateBeforeRestore)
+
+            val legacy = Json.encodeToString(EtaBackupDocument(schemaVersion = 3, exportedAt = 0))
+            EtaBackupRepository.import(context, ByteArrayInputStream(legacy.toByteArray()))
+            assertEquals(customization, PromptCustomizationStore.load())
+        } finally {
+            assertTrue(PromptCustomizationRepository.write(original))
+        }
+    }
+
+    @Test(expected = EtaBackupException::class)
+    fun inspectRejectsMalformedPromptProfile() = runBlocking {
+        val input = """{"format":"eta-backup","schemaVersion":4,"exportedAt":0,
+            "promptCustomization":{"segment_overrides":{"base":42}}}"""
+        EtaBackupRepository.inspect(context, ByteArrayInputStream(input.toByteArray()))
+        Unit
+    }
+
+    @Test
+    fun recipeBackupRestoresDisabledStateAndCompositionAndLegacyBackupLeavesRecipesInPlace() = runBlocking {
+        val repository = AgentToolRecipeRepository.get(context)
+        val original = repository.all()
+        repository.restoreBackup(emptyList())
+        try {
+            val child = ToolRecipe(
+                name = "backup_recipe_child",
+                description = "Child recipe",
+                parameters = JSONObject().put("type", "object").put("properties", JSONObject()),
+                steps = listOf(ToolRecipeStep.Literal("child")),
+                enabled = false,
+            )
+            val parent = child.copy(
+                name = "backup_recipe_parent",
+                description = "Parent recipe",
+                steps = listOf(ToolRecipeStep.Compose(child.name)),
+                enabled = true,
+            )
+            assertTrue(repository.save(child) is AgentToolRecipeRepository.SaveResult.Ok)
+            assertTrue(repository.save(parent) is AgentToolRecipeRepository.SaveResult.Ok)
+            val output = ByteArrayOutputStream()
+            EtaBackupRepository.export(context, output)
+            val exported = output.toByteArray()
+            repository.restoreBackup(emptyList())
+            EtaBackupRepository.inspect(context, ByteArrayInputStream(exported))
+            EtaBackupRepository.import(context, ByteArrayInputStream(exported))
+            assertEquals(false, repository.find(child.name)?.enabled)
+            assertEquals(listOf(child.name), repository.find(parent.name)?.composedRecipes)
+
+            val legacy = JSONObject(exported.toString(Charsets.UTF_8)).apply { remove("toolRecipes") }
+            EtaBackupRepository.import(context, ByteArrayInputStream(legacy.toString().toByteArray()))
+            assertEquals(setOf(parent.name, child.name), repository.all().map { it.name }.toSet())
+        } finally {
+            repository.restoreBackup(original)
+        }
     }
 
     @Test
@@ -268,48 +345,11 @@ class EtaBackupRepositoryTest {
     }
 
     @Test
-    fun roleplayBackupRestoresCardsPersonaAvatarMemoryAndLargeSessionMetadata() = runBlocking {
-        CharacterRepository.initialize(context)
-        val profile = CharacterRepository.create(CharacterCardCodec.create("角色").withEdits(description = "设定".repeat(40_000)))
-        CharacterRepository.writeAvatar(profile.id, Base64.getDecoder().decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwdgn9DwADRgHM73L1cQAAAABJRU5ErkJggg==",
-        )).let { CharacterRepository.save(profile.copy(avatarPath = it)) }
-        CharacterRepository.savePersona(UserPersona("旅人", "来自远方"))
-        CharacterMemoryRepository.replaceAll(context, profile.id, "# 剧情\n到过山中")
-        val binding = CharacterRepository.binding(profile.id)
-        val revisions = Json.encodeToString(RoleplayMessageState(
-            links = mapOf("role-message" to RoleplayMessageLink("role-message")),
-            revisions = mapOf("role-message" to RoleplayReplyRevision("原版", listOf("原版", "版本".repeat(40_000)), 1)),
-        ))
-        EtaDatabase.get(context).conversationDao().insertConversations(listOf(
-            ConversationEntity("role-session", "剧情", false, roleplayJson = Json.encodeToString(binding),
-                revisionsJson = revisions, createdAt = 1, updatedAt = 1),
-        ))
-        EtaDatabase.get(context).conversationDao().insertMessages(listOf(
-            ConversationMessageEntity("role-message", "role-session", 0, "assistant", "版本".repeat(40_000)),
-        ))
-        val output = ByteArrayOutputStream()
-        assertEquals(1, EtaBackupRepository.export(context, output).characterCount)
-        CharacterRepository.save(profile.copy(card = profile.card.withEdits(description = "改动")))
-        CharacterMemoryRepository.replaceAll(context, profile.id, "改动")
-        CharacterRepository.savePersona(UserPersona("其他", ""))
-        EtaBackupRepository.import(context, ByteArrayInputStream(output.toByteArray()))
-        assertEquals("设定".repeat(40_000), CharacterRepository.get(profile.id)?.card?.description)
-        assertEquals("旅人", CharacterRepository.persona().name)
-        assertEquals("# 剧情\n到过山中", CharacterMemoryRepository.snapshot(context, profile.id).content)
-        val row = EtaDatabase.get(context).conversationDao().conversationEntities().single()
-        assertEquals(revisions, row.revisionsJson)
-        val restoredBinding = Json.decodeFromString<RoleplayBinding>(row.roleplayJson)
-        assertTrue(java.io.File(restoredBinding.avatarPath!!).isFile)
-        assertEquals(CharacterRepository.get(profile.id)?.avatarPath, restoredBinding.avatarPath)
-    }
-
-    @Test
     fun versionOneBackupRemainsReadable() = runBlocking {
         val summary = EtaBackupRepository.inspect(context, ByteArrayInputStream(
             """{"format":"eta-backup","schemaVersion":1,"exportedAt":0}""".toByteArray(),
         ))
-        assertEquals(0, summary.characterCount)
+        assertEquals(0, summary.conversationCount)
     }
 
     @Test
@@ -351,29 +391,15 @@ class EtaBackupRepositoryTest {
     }
 
     @Test
-    fun memoryWriteFailureRollsBackDatabaseAndEarlierMemoryFiles() = runBlocking {
-        CharacterRepository.initialize(context)
+    fun memoryWriteFailureRollsBackDatabaseAndKeepsExistingFile() = runBlocking {
         ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
             id = "existing-provider", name = "原订阅", baseUrl = "https://api.openai.com/v1",
             authMode = ProviderAuthModes.OPENAI_CHATGPT,
         ))
-        val first = CharacterRepository.create(CharacterCardCodec.create("原角色"))
-        val blocked = CharacterRepository.create(CharacterCardCodec.create("阻塞角色"))
-        CharacterMemoryRepository.replaceAll(context, first.id, "原剧情记忆")
         AgentMemoryRepository.replaceAll("原现实记忆")
-        val database = EtaDatabase.get(context)
-        val records = database.characterDao().characters().map { row ->
-            if (row.id == first.id) row.copy(cardJson = CharacterCardCodec.encodeJson(first.card.withEdits(name = "备份角色"))) else row
-        }
-        val document = EtaBackupDocument(exportedAt = 0, memoryMd = "新的现实记忆",
-            roleplay = CharacterBackupData(characters = records, assets = listOf(
-                CharacterBackupAsset(first.id, memoryMd = "新的剧情记忆"),
-                CharacterBackupAsset(blocked.id, memoryMd = "写入失败"),
-            )),
-        )
-        val blocker = java.io.File(context.filesDir, "roleplay/${blocked.id}/memory")
-        check(blocker.parentFile!!.mkdirs() || blocker.parentFile!!.isDirectory)
-        blocker.writeText("阻止创建目录")
+        val document = EtaBackupDocument(exportedAt = 0, memoryMd = "新的现实记忆")
+        val blocker = java.io.File(context.filesDir, "memory/MEMORY.md.new")
+        check(blocker.mkdir())
         val credentials = mutableMapOf("existing-provider" to "fixture-existing-credential")
         var committed = false
         try {
@@ -390,8 +416,6 @@ class EtaBackupRepositoryTest {
             assertTrue(failed)
             assertFalse(committed)
             assertEquals(mapOf("existing-provider" to "fixture-existing-credential"), credentials)
-            assertEquals("原角色", CharacterRepository.get(first.id)?.card?.name)
-            assertEquals("原剧情记忆", CharacterMemoryRepository.snapshot(context, first.id).content)
             assertEquals("原现实记忆", AgentMemoryRepository.snapshot().content)
         } finally {
             check(blocker.delete())
@@ -399,32 +423,22 @@ class EtaBackupRepositoryTest {
     }
 
     @Test
-    fun invalidRevisionBackupIsRejectedBeforeExistingConversationsAreChanged() = runBlocking {
-        val dao = EtaDatabase.get(context).conversationDao()
-        val original = ConversationEntity("original", "原会话", false, createdAt = 1, updatedAt = 1)
-        dao.insertConversations(listOf(original))
-        val invalidStates = listOf(
-            "not-json",
-            Json.encodeToString(RoleplayMessageState(
-                links = mapOf("reply" to RoleplayMessageLink("reply")),
-                revisions = mapOf("reply" to RoleplayReplyRevision("原版", listOf("原版"), 9)),
-            )),
-            Json.encodeToString(RoleplayMessageState(pendingRewrites = mapOf("run" to "outside-conversation"))),
+    fun obsoleteBackupFieldsAreSkippedEvenWhenTheirContentsAreInvalid() = runBlocking {
+        val document = EtaBackupDocument(
+            exportedAt = 0,
+            conversations = listOf(ConversationEntity("new", "导入会话", false, createdAt = 1, updatedAt = 1)),
+            messages = listOf(ConversationMessageEntity("reply", "new", 0, "assistant", "原版")),
         )
-        invalidStates.forEach { revisions ->
-            val document = EtaBackupDocument(exportedAt = 0,
-                conversations = listOf(ConversationEntity("new", "导入会话", false, revisionsJson = revisions, createdAt = 1, updatedAt = 1)),
-                messages = listOf(ConversationMessageEntity("reply", "new", 0, "assistant", "原版")),
-            )
-            var failed = false
-            try {
-                EtaBackupRepository.import(context, ByteArrayInputStream(Json.encodeToString(document).toByteArray()))
-            } catch (_: EtaBackupException) {
-                failed = true
-            }
-            assertTrue(failed)
-            assertEquals(listOf("original"), dao.conversationEntities().map { it.id })
-        }
+        val legacy = JSONObject(Json.encodeToString(document))
+        legacy.put("roleplay", JSONObject().put("characters", "invalid").put("assets", "未导入".repeat(30_000)))
+        legacy.getJSONArray("conversations").getJSONObject(0)
+            .put("revisionsJson", "invalid").put("roleplayJson", JSONObject().put("unexpected", true))
+        val bytes = legacy.toString().toByteArray()
+        assertEquals(1, EtaBackupRepository.inspect(context, ByteArrayInputStream(bytes)).conversationCount)
+        EtaBackupRepository.import(context, ByteArrayInputStream(bytes))
+        val dao = EtaDatabase.get(context).conversationDao()
+        assertEquals("导入会话", dao.conversations().single().title)
+        assertEquals("原版", dao.messages().single().content)
     }
 
     @Test

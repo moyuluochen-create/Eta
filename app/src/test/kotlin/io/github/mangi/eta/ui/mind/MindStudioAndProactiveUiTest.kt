@@ -29,6 +29,7 @@ import io.github.mangi.eta.data.mind.MindVolume
 import io.github.mangi.eta.data.mind.PendingActionProposal
 import io.github.mangi.eta.data.model.AppearanceSettings
 import io.github.mangi.eta.data.model.AppearanceThemeMode
+import io.github.mangi.eta.data.model.MemoryBackend
 import io.github.mangi.eta.ui.app.AgentAppTheme
 import io.github.mangi.eta.ui.components.chat.ProactiveLeadActionBlock
 import io.github.mangi.eta.ui.components.chat.ProactiveOriginMarker
@@ -50,8 +51,6 @@ import io.github.mangi.eta.ui.model.ProactiveHomeCallbacks
 import io.github.mangi.eta.ui.model.ProactivePendingActionUi
 import io.github.mangi.eta.ui.screens.memory.AgentMemoryScreen
 import io.github.mangi.eta.ui.state.AgentMemoryStore
-import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,6 +69,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowLooper
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [36])
@@ -123,7 +124,7 @@ class MindStudioAndProactiveUiTest {
         var uiState by mutableStateOf(
             AgentMemoryUiState(
                 isLoading = false,
-                enabled = true,
+                backend = MemoryBackend.LOCAL,
                 activeVolume = MindVolume.FOCUS,
                 draft = focusMarkdown,
                 savedContent = focusMarkdown,
@@ -156,6 +157,7 @@ class MindStudioAndProactiveUiTest {
                     maxBytes = target.maxBytes,
                 )
             },
+            onManageLocalFile = { open -> uiState = uiState.copy(managingLocalFile = open) },
             onToggleRawMarkdownMode = {
                 uiState = uiState.copy(isRawMarkdownMode = !uiState.isRawMarkdownMode)
             },
@@ -227,6 +229,23 @@ class MindStudioAndProactiveUiTest {
             clickByLabel(activity, memoryTabLabel)
             repeat(18) { pumpFrames(activity, frameClock) }
             assertEquals(MindVolume.MEMORY, uiState.activeVolume)
+            // Even a warm local snapshot stays hidden until the user explicitly opens the file.
+            for (backend in listOf(MemoryBackend.OPENVIKING, MemoryBackend.OFF)) {
+                uiState = uiState.copy(backend = backend)
+                repeat(6) { pumpFrames(activity, frameClock) }
+                val hidden = collectAllTexts(activity)
+                assertFalse(hidden.any { "80423027" in it })
+                assertEquals(backend == MemoryBackend.OPENVIKING, hidden.contains(activity.getString(R.string.openviking_settings_title)))
+                clickByLabel(activity, activity.getString(R.string.memory_manage_local_file))
+                repeat(6) { pumpFrames(activity, frameClock) }
+                assertTrue(collectAllTexts(activity).any { "80423027" in it })
+                assertEquals(backend, uiState.backend)
+                clickByLabel(activity, activity.getString(R.string.memory_hide_local_file))
+                repeat(6) { pumpFrames(activity, frameClock) }
+                assertFalse(collectAllTexts(activity).any { "80423027" in it })
+            }
+            uiState = uiState.copy(backend = MemoryBackend.LOCAL)
+            repeat(6) { pumpFrames(activity, frameClock) }
             val memoryTexts = collectAllTexts(activity)
             assertTrue(
                 "Expected rendered freeform Markdown paragraph in Memory tab",

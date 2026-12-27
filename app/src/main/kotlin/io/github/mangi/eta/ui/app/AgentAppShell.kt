@@ -45,7 +45,6 @@ import io.github.mangi.eta.ui.components.ChatImagePreviewHost
 import io.github.mangi.eta.ui.components.pane.ConversationPaneState
 import io.github.mangi.eta.ui.components.pane.ConversationSidePaneScaffold
 import io.github.mangi.eta.ui.components.LocalChatImagePreviewer
-import io.github.mangi.eta.ui.components.RoleplayChatUi
 import io.github.mangi.eta.ui.components.TopBarBackButton
 import io.github.mangi.eta.ui.components.TopBarBackdrop
 import io.github.mangi.eta.ui.components.TopLayer
@@ -130,12 +129,10 @@ internal fun AgentAppShell(
     onOpenModelProviders: () -> Unit,
     modifier: Modifier = Modifier,
     homeTitle: String? = null,
-    homeCharacter: RoleplayChatUi? = null,
     homeModelPickerState: AgentModelPickerUiState? = null,
     isHomeStreaming: Boolean = false,
     hasPermissionAttention: Boolean = false,
     onHomeModelSelected: (String) -> Unit = {},
-    onOpenCharacter: () -> Unit = {},
     onHomeNewConversationInContext: (() -> Unit)? = null,
     onEditCurrentProject: (() -> Unit)? = null,
     isDockedPaneExpanded: Boolean = true,
@@ -192,11 +189,9 @@ internal fun AgentAppShell(
                         onOpenTerminal = onOpenTerminal,
                         onOpenBrowser = onOpenBrowser,
                         homeTitle = homeTitle,
-                        homeCharacter = homeCharacter,
                         homeModelPickerState = homeModelPickerState,
                         isHomeStreaming = isHomeStreaming,
                         onHomeModelSelected = onHomeModelSelected,
-                        onOpenCharacter = onOpenCharacter,
                         onEditCurrentProject = onEditCurrentProject,
                     )
                 }
@@ -282,11 +277,9 @@ private fun AgentTopBar(
     onOpenTerminal: () -> Unit,
     onOpenBrowser: () -> Unit,
     homeTitle: String?,
-    homeCharacter: RoleplayChatUi?,
     homeModelPickerState: AgentModelPickerUiState?,
     isHomeStreaming: Boolean,
     onHomeModelSelected: (String) -> Unit,
-    onOpenCharacter: () -> Unit,
     onEditCurrentProject: (() -> Unit)? = null,
 ) {
     val isHome = route is AppRoute.Home
@@ -304,11 +297,9 @@ private fun AgentTopBar(
         ) { topBarBackdrop ->
             AgentTopBarChatHeader(
                 conversationTitle = homeTitle,
-                character = homeCharacter,
                 state = homeModelPickerState,
                 isStreaming = isHomeStreaming,
                 onModelSelected = onHomeModelSelected,
-                onOpenCharacter = onOpenCharacter,
                 backdrop = topBarBackdrop,
             )
         }
@@ -552,6 +543,19 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.Home, is AppRoute.Browser -> ""
     is AppRoute.Terminal -> stringResource(R.string.route_terminal)
     is AppRoute.Tools -> stringResource(R.string.route_tools)
+    is AppRoute.PromptStudio -> stringResource(R.string.prompt_studio_title)
+    is AppRoute.PromptEditor -> stringResource(R.string.prompt_studio_editor_title)
+    is AppRoute.PromptVersions -> stringResource(R.string.prompt_studio_versions_title)
+    is AppRoute.PromptPresets -> stringResource(R.string.prompt_preset_title)
+    is AppRoute.PromptSnapshots -> stringResource(R.string.prompt_snapshot_title)
+    is AppRoute.PromptSnapshotDetail -> stringResource(R.string.prompt_snapshot_detail_title)
+    is AppRoute.PromptPresetEditor -> stringResource(R.string.prompt_preset_editor_title)
+    is AppRoute.PromptIntegrity -> stringResource(R.string.prompt_integrity_title)
+    is AppRoute.PromptEffective -> stringResource(R.string.prompt_effective_title)
+    is AppRoute.PromptEffectiveItem -> stringResource(R.string.prompt_effective_title)
+    is AppRoute.ToolRecipes -> stringResource(R.string.route_tool_recipes)
+    is AppRoute.ToolRecipeEdit -> stringResource(R.string.recipe_edit_title, route.name)
+    is AppRoute.RemoteDevices -> stringResource(R.string.remote_title)
     is AppRoute.WebToolsSettings -> stringResource(R.string.web_tools_settings_title)
     is AppRoute.ImageGenSettings -> stringResource(R.string.image_gen_settings_title)
     is AppRoute.ImageGenGallery -> stringResource(R.string.image_gen_gallery_title)
@@ -564,11 +568,6 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.Subagents -> stringResource(R.string.ui_misc_route_subagents)
     is AppRoute.ConversationTitleSettings -> stringResource(R.string.conversation_title_settings_title)
     is AppRoute.AssistantOverlaySettings -> stringResource(R.string.assistant_overlay_settings_title)
-    is AppRoute.Characters -> stringResource(R.string.conversation_dock_characters)
-    is AppRoute.CharacterDetail -> stringResource(R.string.ui_misc_route_character_detail)
-    is AppRoute.CharacterEditor -> stringResource(R.string.ui_misc_route_character_editor)
-    is AppRoute.CharacterPersona -> stringResource(R.string.ui_misc_route_character_persona)
-    is AppRoute.CharacterMemory -> stringResource(R.string.ui_misc_route_character_memory)
     is AppRoute.Permissions -> stringResource(R.string.route_permissions)
     is AppRoute.SystemEnhance -> stringResource(R.string.route_system_enhancements)
     is AppRoute.Settings -> stringResource(R.string.route_settings)
@@ -579,6 +578,7 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.AppearanceSettings -> stringResource(R.string.appearance_title)
     is AppRoute.DataBackup -> stringResource(R.string.data_backup_title)
     is AppRoute.Memory -> stringResource(R.string.mind_studio_title)
+    is AppRoute.OpenVikingSettings -> stringResource(R.string.openviking_settings_title)
     is AppRoute.LinuxEnvironment -> stringResource(R.string.route_linux_environment)
     is AppRoute.LocalMagpie -> stringResource(R.string.magpie_title)
     is AppRoute.Workspace -> stringResource(R.string.capability_workspace)

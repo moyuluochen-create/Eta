@@ -90,6 +90,7 @@
   <!-- Backup streams, repository, and validation -->
   <string name="backup_err_empty_file">備份檔案為空</string>
   <string name="backup_err_duplicate_field">備份中存在重複欄位</string>
+  <string name="backup_err_invalid_records">備份中的記錄無效</string>
   <string name="backup_err_invalid_record_list">備份中的記錄清單格式無效</string>
   <string name="backup_err_trailing_content">備份檔案結尾存在額外內容</string>
   <string name="backup_err_invalid_format">備份檔案格式無效</string>
@@ -105,7 +106,6 @@
   <string name="backup_err_duplicate_message_order">備份中的訊息順序重複</string>
   <string name="backup_err_checkpoint_missing_conversation">備份中的上下文檢查點缺少所屬對話</string>
   <string name="backup_err_duplicate_checkpoint">備份中的上下文檢查點重複</string>
-  <string name="backup_err_invalid_records_or_characters">備份中的記錄或角色資料無效</string>
   <string name="backup_err_not_eta_backup">這不是 Eta 備份檔案</string>
   <string name="backup_err_unsupported_version">不支援的 Eta 備份版本：%1$d</string>
   <string name="backup_err_invalid_catalog_revision">備份中的模型目錄版本無效</string>

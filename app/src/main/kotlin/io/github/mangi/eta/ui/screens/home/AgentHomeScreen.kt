@@ -12,7 +12,6 @@ import io.github.mangi.eta.ui.components.chat.AgentChatBody
 import io.github.mangi.eta.ui.components.chat.AgentConversationLoadState
 import io.github.mangi.eta.ui.components.chat.LocalCompactionHistorySummaries
 import io.github.mangi.eta.ui.components.chat.extractCompactionHistoryIndex
-import io.github.mangi.eta.ui.components.LocalRoleplayChat
 import io.github.mangi.eta.ui.components.LocalAgentBrowserSession
 import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
@@ -20,7 +19,6 @@ import io.github.mangi.eta.ui.model.ConversationHistoryLoadState
 import io.github.mangi.eta.ui.model.AgentHomeAction
 import io.github.mangi.eta.ui.model.AgentModelPickerUiState
 import io.github.mangi.eta.ui.model.UserMessageUi
-import io.github.mangi.eta.ui.model.roleplayChatUi
 
 /**
  * AgentChatHome：首屏为聊天主舞台。
@@ -67,7 +65,6 @@ internal fun AgentHomeScreen(
             null
         }
         CompositionLocalProvider(
-            LocalRoleplayChat provides state.roleplayChatUi(),
             LocalAgentBrowserSession provides browser,
             LocalCompactionHistorySummaries provides compactionHistorySummaries,
         ) {
@@ -111,7 +108,6 @@ internal fun AgentHomeScreen(
                 onBranchMessage = { id ->
                     conversationKey?.let { onAction(AgentHomeAction.BranchConversation(it, id)) }
                 },
-                onSelectReplyCandidate = { id, index -> onAction(AgentHomeAction.SelectReplyCandidate(id, index)) },
                 onSuggestionClick = { prompt ->
                     onAction(AgentHomeAction.SubmitMessage(prompt))
                 },

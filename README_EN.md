@@ -2,6 +2,10 @@
 
 [简体中文](README.md) | **English**
 
+> **v4.0.3 fork** · [APKs, signatures and checksums](dist/README.md) · [Integration notes and OpenViking 0.6.0 setup (Chinese)](docs/FORK_HOOKS.md)
+>
+> This build follows upstream `9ab14c1bd` and combines Eta’s system agent and Mind with the fork’s extensions. Back up your data and check signing compatibility before upgrading.
+
 [![GitHub Stars](https://img.shields.io/github/stars/Mangi-11/Eta?logo=github&label=Stars&color=1677FF)](https://github.com/Mangi-11/Eta/stargazers)
 [![Total GitHub Releases downloads](https://img.shields.io/github/downloads/Mangi-11/Eta/total?logo=github&label=Downloads&color=1677FF)](https://github.com/Mangi-11/Eta/releases)
 ![Android 14+ · ARM64](https://img.shields.io/badge/Android-14%2B%20%7C%20ARM64-3DDC84?logo=android&logoColor=white)
@@ -14,11 +18,11 @@
 
 Built-in OEM assistants hold system entry points and on-device memory stores, but tie you to vendor models that lag behind frontier releases, and remain constrained at every turn by mobile internet business and ecosystem boundaries; third-party mobile agents and containerized desktop agents can access standard permissions like calendars, yet stay confined to an app sandbox cut off from Android internals. Written in Kotlin as an **Android-native harness** with its own `Agent Runtime` and `Agent Loop`, **Eta** calls Android system services, `AppFunctions`, and built-in app interfaces (alarms, notes, calendar) directly, wakes from the power button over any screen for Q&A or task execution, and drives cross-app workflows through its **GUI Agent** on the main screen or silently on a **background virtual display**.
 
-Beyond task execution, a phone is naturally an **always-with-you Personal Agent**. Notifications, texts, photos, and schedules already live on your device, and Eta opens this personal context alongside local long-term memory to the model you choose. On **ColorOS and HyperOS**, dedicated system-level integrations can remap the power button to Eta or Gemini, unlock Google Circle to Search, and access ColorOS **Xiaobu Memory** and **DMP** (the system data service that aggregates cross-app bills, flight and train itineraries, and parcel or food deliveries) alongside your flash-saved notes.
+Beyond task execution, a phone is naturally an **always-with-you Personal Agent**. Notifications, texts, photos, and schedules already live on your device, and Eta opens this personal context alongside your selected long-term memory to the model you choose. On **ColorOS and HyperOS**, dedicated system-level integrations can remap the power button to Eta or Gemini, unlock Google Circle to Search, and access ColorOS **Xiaobu Memory** and **DMP** (the system data service that aggregates cross-app bills, flight and train itineraries, and parcel or food deliveries) alongside your flash-saved notes.
 
 Bring your own API key (**BYOK**). Runs on **Android 14+ (ARM64)** devices across phone brands without root; Root and LSPosed unlock deeper personal context and system-level enhancements on demand.
 
-[Download APK](https://github.com/Mangi-11/Eta/releases) · [Screenshots](#screenshots) · [Features](#features) · [Permissions](#permissions--device-support) · [Getting Started](#getting-started) · [Why I Built Eta](docs/WHY_ETA_EN.md)
+[Fork APKs](dist/README.md) · [Upstream releases](https://github.com/Mangi-11/Eta/releases) · [Screenshots](#screenshots) · [Features](#features) · [Permissions](#permissions--device-support) · [Getting Started](#getting-started) · [Why I Built Eta](docs/WHY_ETA_EN.md)
 
 ## Screenshots
 
@@ -43,15 +47,16 @@ Bring your own API key (**BYOK**). Runs on **Android 14+ (ARM64)** devices acros
     <td width="33%" align="center"><img src="docs/Screenshots/appfunctions.jpg" alt="AppFunctions (3rd-Party APIs)"></td>
     <td width="33%" align="center"><img src="docs/Screenshots/vibe_coding.jpg" alt="On-Device Vibe Coding"></td>
   </tr>
+</table>
+
+<table>
   <tr>
-    <th width="33%"><sub>Touch PTY Terminal</sub></th>
-    <th width="33%"><sub>Roleplay &amp; Character Cards</sub></th>
-    <th width="33%"><sub>Breeno Takeover (Legacy)</sub></th>
+    <th width="50%"><sub>Touch PTY Terminal</sub></th>
+    <th width="50%"><sub>Breeno Takeover (Legacy)</sub></th>
   </tr>
   <tr>
-    <td width="33%" align="center"><img src="docs/Screenshots/terminal_tui.jpg" alt="Touch PTY Terminal"></td>
-    <td width="33%" align="center"><img src="docs/Screenshots/characters.jpg" alt="Roleplay &amp; Character Cards"></td>
-    <td width="33%" align="center"><img src="docs/Screenshots/chat_breeno_analysis.jpg" alt="Breeno Takeover (Legacy)"></td>
+    <td width="50%" align="center"><img src="docs/Screenshots/terminal_tui.jpg" alt="Touch PTY Terminal"></td>
+    <td width="50%" align="center"><img src="docs/Screenshots/chat_breeno_analysis.jpg" alt="Breeno Takeover (Legacy)"></td>
   </tr>
 </table>
 
@@ -61,7 +66,8 @@ Bring your own API key (**BYOK**). Runs on **Android 14+ (ARM64)** devices acros
 
 - Reads notifications, calendar events, live location, SMS verification codes, calls, clipboard, audio recordings, and health data on demand, with OCR and visual search across local photos and chat images.
 - Queries **Xiaobu Memory** and **ColorOS DMP** on ColorOS, exposing flash-saved Xiaohongshu, Douyin, and Bilibili post or video summaries alongside bills, flight and train itineraries, deliveries, notes, and saved places.
-- Maintains three transparent, editable local Markdown files (`FOCUS.md`, `MEMORY.md`, and `RAPPORT.md`), automatically reviewing recent notifications, schedule changes, and device memory in the background to surface timely reminders.
+- Choose Off, local `MEMORY.md` or OpenViking 0.6.0 for long-term memory. An unavailable remote server never reactivates the local file.
+- Mind runs independently. It keeps `FOCUS.md`, reminder policies in `RAPPORT.md` and research briefs. Its source settings, proactive research and approval controls remain available.
 
 ### System Entry, Native APIs & GUI Agent
 
@@ -81,7 +87,7 @@ Bring your own API key (**BYOK**). Runs on **Android 14+ (ARM64)** devices acros
 
 - Speaks OpenAI (`Responses` and `Chat Completions`), Anthropic, and Gemini (including Vertex AI) protocols across 15 built-in providers, with `models.dev` import, a local Magpie gateway, and Codex / Grok subscription sign-in.
 - Installs `Skills` from GitHub or ZIP; connects to remote `Streamable HTTP` MCP servers (with OAuth 2.1) and hosts a local or LAN **`HTTP MCP Server`** (token auth and on-phone approval) so desktop Claude Code or Codex can access your phone's personal context and tools.
-- Provides a takeover-ready built-in browser and 6-backend image generation and editing; imports SillyTavern PNG / JSON character cards and worldbooks with full access to personal context and phone tools.
+- Provides a takeover-ready built-in browser and 6-backend image generation and editing.
 - Built with Miuix, featuring native LaTeX math rendering and English, Simplified Chinese, and Traditional Chinese UI.
 
 ## Permissions & Device Support
@@ -90,22 +96,25 @@ Each tier builds on the one above it:
 
 | Tier | Requirements | Capabilities / Unlocked Features |
 | :--- | :--- | :--- |
-| **Standard Devices (No Root)** | Android 14+ (ARM64), any brand, standard OS permissions | Chat & all model providers, Proactive AI & Memory, Skills, bidirectional MCP, Subagents, scheduled tasks, browser, image generation, SillyTavern character cards, terminal & PRoot Linux, calendar / notifications / location / app usage, main-screen GUI Agent, and native digital assistant wake. |
+| **Standard Devices (No Root)** | Android 14+ (ARM64), any brand, standard OS permissions | Chat & all model providers, Proactive AI & Memory, Skills, bidirectional MCP, Subagents, scheduled tasks, browser, image generation, terminal & PRoot Linux, calendar / notifications / location / app usage, main-screen GUI Agent, and native digital assistant wake. |
 | **Rooted Devices** | Root access granted (Magisk / KernelSU) | Trusted background virtual display, root shell & `su -mm` Linux chroot, system toggles & app freezing, built-in app actions (alarms, system notes, and `AppFunctions` root fallback), deeper on-device data (SMS & OTPs, call logs, photo OCR & visual search, health, and chat images), ColorOS DMP aggregated search, and unencrypted Xiaobu Memory snapshots. |
 | **LSPosed + Compatible ROMs** | LSPosed module enabled with target scopes on ColorOS / HyperOS | Background virtual display enhancement, accessibility keep-alive protection, ColorOS / HyperOS power-button remapping to Eta or Gemini (with default-assistant lock), Google Circle to Search (gesture bar long press or two-finger press), and in-process access to encrypted Xiaobu Memory databases. |
 
 ## Getting Started
 
-1. Download and install the APK from [Releases](https://github.com/Mangi-11/Eta/releases). Open **Model providers** to configure an API key (or sign in with Codex / Grok) and add a model.
+1. Choose an APK using the [installation notes](dist/README.md). Open **Model providers** to configure an API key (or sign in with Codex / Grok) and add a model.
 2. Open **Permissions** to grant the permissions you need, then enable autostart and lock Eta in Recents in your system settings.
 3. *(Optional)* Open **Linux tool environment** to install Alpine or Debian and optional toolchains.
 4. *(Optional, for Root / LSPosed devices)* Grant Root access to Eta, activate the Eta module in LSPosed Manager, select the required scopes, and reboot your phone.
 
-> **Privacy note**: Task context, images, and tool outputs are sent to the model provider you configure. Conversations, memory volumes, and tool logs stay in private local app storage on your device, with Markdown export and full database backup and restore.
+> **Privacy**　Your model provider receives the context, images and tool results needed for a task. When you select OpenViking, recall queries and eligible conversation data from enabled capture options also go to your HTTPS server. Sync can use mobile data. Capturing attached photos requires a separate opt-in. Backups include local memory and exclude OpenViking connection details, credentials and queued data.
 
 ## Documentation
 
 *(Documents below are in Chinese unless noted otherwise.)*
+
+- [Fork integration and memory setup](docs/FORK_HOOKS.md)
+- [Remote devices](docs/REMOTE_DEVICES.md)
 
 - [Why I Built Eta](docs/WHY_ETA_EN.md): Project motivation, mobile AI ecosystem boundaries, and the Agentic OS vision *(English)*
 - [Native Terminal Components](docs/TERMINAL_NATIVE.md): Building bundled PTY and PRoot native binaries

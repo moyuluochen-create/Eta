@@ -630,9 +630,7 @@ internal fun MindHistorySheet(
 @Composable
 internal fun MindScopeSettingsSheet(
     show: Boolean,
-    memoryEnabled: Boolean,
     mindSettings: MindSettings,
-    onSetMemoryEnabled: (Boolean) -> Unit,
     onSetMindEnabled: (Boolean) -> Unit,
     onSetMultiSourceEnabled: (Boolean) -> Unit,
     onSetProactiveNotificationsEnabled: (Boolean) -> Unit,
@@ -671,12 +669,6 @@ internal fun MindScopeSettingsSheet(
                     summary = stringResource(R.string.mind_scope_master_summary),
                     checked = mindSettings.enabled,
                     onCheckedChange = onSetMindEnabled,
-                )
-                SwitchPreference(
-                    title = stringResource(R.string.mind_scope_memory_title),
-                    summary = stringResource(R.string.mind_scope_memory_summary),
-                    checked = memoryEnabled,
-                    onCheckedChange = onSetMemoryEnabled,
                 )
                 SwitchPreference(
                     title = stringResource(R.string.mind_scope_multisource_title),

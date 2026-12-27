@@ -299,6 +299,13 @@ internal object MindVaultRepository {
             .trim('-', '_')
             .take(64)
             .trimEnd('-', '_')
+        // Non-ASCII titles used to collapse to a common fallback (or just a shared date).
+        // Keep canonical slugs stable and distinguish titles whose letters would be discarded.
+        if (raw.any { it.code > 127 && it.isLetterOrDigit() }) {
+            val prefix = cleaned.ifEmpty { fallback.takeIf(::isValidBriefSlug) ?: "brief" }
+            val digest = sha256(raw.trim().lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8)).take(16)
+            return "${prefix.take(47).trimEnd('-', '_')}-$digest"
+        }
         val candidate = if (cleaned.isNotEmpty() && cleaned[0].isLetterOrDigit()) {
             cleaned
         } else if (cleaned.isNotEmpty()) {
@@ -554,6 +561,7 @@ internal object MindVaultRepository {
         briefSlug: String? = null,
         sourceRefs: List<String> = emptyList(),
         cleanRapport: Boolean = false,
+        includeLocalMemory: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
     ): MindCascadeForgetResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
@@ -576,12 +584,14 @@ internal object MindVaultRepository {
 
         synchronized(vaultLock) {
             if (effectiveTextQuery.isNotEmpty()) {
-                removedMemoryCount = removeMatchingFromVolumeLocked(
-                    appContext = appContext,
-                    volume = MindVolume.MEMORY,
-                    query = effectiveTextQuery,
-                    removedCollector = removedTexts,
-                )
+                if (includeLocalMemory) {
+                    removedMemoryCount = removeMatchingFromVolumeLocked(
+                        appContext = appContext,
+                        volume = MindVolume.MEMORY,
+                        query = effectiveTextQuery,
+                        removedCollector = removedTexts,
+                    )
+                }
                 removedFocusCount = removeMatchingFromVolumeLocked(
                     appContext = appContext,
                     volume = MindVolume.FOCUS,

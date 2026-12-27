@@ -2,8 +2,7 @@ package io.github.mangi.eta.agent.mind
 
 import android.content.Context
 import io.github.mangi.eta.agent.model.catalog.AgentMindToolCatalog
-import io.github.mangi.eta.config.Prefs
-import io.github.mangi.eta.data.db.EtaDatabase
+import io.github.mangi.eta.data.model.MemoryPolicy
 import io.github.mangi.eta.data.mind.MindMarkdownStructuredCodec
 import io.github.mangi.eta.data.mind.MindTrustLevel
 import io.github.mangi.eta.data.mind.MindVaultException
@@ -21,24 +20,29 @@ import org.json.JSONObject
  */
 internal class MindToolsExecutor(
     private val context: Context,
-    private val memoryToolsEnabled: () -> Boolean,
+    private val policy: () -> MemoryPolicy,
     private val writable: Boolean,
 ) {
     private val appContext: Context = context.applicationContext
 
     fun execute(toolName: String, args: JSONObject): String {
-        if (!Prefs.isMindEnabled() && !memoryToolsEnabled()) {
-            return errorJson("MIND_DISABLED", "记忆与主动心智已在设置中关闭")
+        val access = policy()
+        if (!access.mindEnabled) {
+            return errorJson("MIND_DISABLED", "主动心智已在设置中关闭")
+        }
+        // Resolve aliases (case-insensitive file names included) before crossing the vault boundary.
+        if (!access.mindMemory && MindVolume.fromWireName(args.optString("volume")) == MindVolume.MEMORY) {
+            return errorJson("LOCAL_MEMORY_DISABLED", "当前长期记忆后端不允许通过心智工具访问本地记忆")
         }
         if (!writable && toolName in AgentMindToolCatalog.writeNames) {
-            return errorJson("REAL_MEMORY_READ_ONLY", "角色会话的心智书房只读；剧情请使用角色记忆工具")
+            return errorJson("REAL_MEMORY_READ_ONLY", "本次任务仅允许读取心智书房")
         }
         return try {
             when (toolName) {
-                AgentMindToolCatalog.READ -> executeRead(args)
+                AgentMindToolCatalog.READ -> executeRead(args, access)
                 AgentMindToolCatalog.UPDATE -> executeUpdate(args)
                 AgentMindToolCatalog.WRITE_BRIEF -> executeWriteBrief(args)
-                AgentMindToolCatalog.FORGET -> executeForget(args)
+                AgentMindToolCatalog.FORGET -> executeForget(args, access)
                 else -> errorJson("UNKNOWN_TOOL", "未知心智工具：$toolName")
             }
         } catch (failure: MindVaultException) {
@@ -48,7 +52,7 @@ internal class MindToolsExecutor(
         }
     }
 
-    private fun executeRead(args: JSONObject): String {
+    private fun executeRead(args: JSONObject, access: MemoryPolicy): String {
         val rawSlug = args.optString("slug").trim()
         val rawVolume = args.optString("volume", "focus").trim().lowercase(Locale.ROOT)
         val query = args.optString("query").trim()
@@ -110,10 +114,11 @@ internal class MindToolsExecutor(
         }
 
         if (rawVolume == "all") {
-            val perVolumeCap = (maxChars / 3).coerceAtLeast(800)
+            val volumes = listOfNotNull(MindVolume.FOCUS, MindVolume.RAPPORT, MindVolume.MEMORY.takeIf { access.mindMemory })
+            val perVolumeCap = (maxChars / volumes.size).coerceAtLeast(800)
             val volumesObj = JSONObject()
             var totalMatched = 0
-            for (vol in listOf(MindVolume.FOCUS, MindVolume.RAPPORT, MindVolume.MEMORY)) {
+            for (vol in volumes) {
                 val snap = MindVaultRepository.snapshot(appContext, vol)
                 val projected = filterAndBoundContent(snap.content, query, perVolumeCap)
                 if (projected.matchedCount != null) totalMatched += projected.matchedCount
@@ -146,7 +151,7 @@ internal class MindToolsExecutor(
         }
 
         val volume = MindVolume.fromWireName(rawVolume)
-            ?: return errorJson("INVALID_ARGUMENT", "不支持的 volume：$rawVolume（可选 focus、rapport、memory、briefs、all）")
+            ?: return errorJson("INVALID_ARGUMENT", "不支持的 volume：$rawVolume")
         val snapshot = MindVaultRepository.snapshot(appContext, volume)
         val projected = filterAndBoundContent(snapshot.content, query, maxChars)
         return JSONObject()
@@ -164,10 +169,15 @@ internal class MindToolsExecutor(
     private fun executeUpdate(args: JSONObject): String {
         val rawVolume = args.optString("volume").trim()
         val volume = MindVolume.fromWireName(rawVolume)
-            ?: return errorJson("INVALID_ARGUMENT", "无效的目标卷宗：$rawVolume（可选 focus、rapport、memory）")
+            ?: return errorJson("INVALID_ARGUMENT", "无效的目标卷宗：$rawVolume")
         val action = args.optString("action").trim().lowercase(Locale.ROOT)
         val expectedRevision = args.optString("expected_revision").trim().takeIf { it.isNotEmpty() }
         val section = args.optString("section").trim().ifEmpty { defaultSectionFor(volume) }
+        if (volume == MindVolume.RAPPORT &&
+            MindMarkdownStructuredCodec.canonicalizeSectionTitle(section) !in MindMarkdownStructuredCodec.RAPPORT_CANONICAL_SECTIONS
+        ) {
+            return errorJson("INVALID_ARGUMENT", "RAPPORT.md 仅支持打扰时机、提醒方式和提醒反馈")
+        }
         val content = args.optString("content").trim()
         val oldText = args.optString("old_text").trim().takeIf { it.isNotEmpty() }
         val startLine = args.optInt("start_line", -1)
@@ -320,7 +330,7 @@ internal class MindToolsExecutor(
             .toString()
     }
 
-    private fun executeForget(args: JSONObject): String {
+    private fun executeForget(args: JSONObject, access: MemoryPolicy): String {
         val query = args.optString("query").trim()
         val topicKey = args.optString("topic_key").trim().takeIf { it.isNotEmpty() }
         val briefSlug = args.optString("brief_slug").trim().takeIf { it.isNotEmpty() }
@@ -333,6 +343,7 @@ internal class MindToolsExecutor(
                 topicKey = topicKey,
                 briefSlug = briefSlug,
                 cleanRapport = cleanRapport,
+                includeLocalMemory = access.mindMemory,
             )
             forgetOutcome.dismissedDispatchIds.forEach { id ->
                 MindProactiveNotificationManager.cancelNotification(appContext, id)

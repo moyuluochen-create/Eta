@@ -1,8 +1,15 @@
 package io.github.mangi.eta.agent.runtime
 
+import io.github.mangi.eta.data.model.MemoryPolicy
+import io.github.mangi.eta.data.model.MemoryBackend
+import io.github.mangi.eta.agent.remote.RemoteAgentTools
+import io.github.mangi.eta.agent.remote.RemoteDevices
+import io.github.mangi.eta.agent.remote.RemoteToolCatalog
+import io.github.mangi.eta.agent.tool.AgentToolCapabilitiesCache
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import io.github.mangi.eta.agent.memory.openviking.OpenVikingMemoryRun
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityKeeper
 import io.github.mangi.eta.agent.browser.AgentBrowserSession
@@ -24,17 +31,18 @@ import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.model.provider.AgentModelExecutionException
 import io.github.mangi.eta.agent.model.provider.AgentModelFailure
+import io.github.mangi.eta.agent.model.provider.ProviderClientFactory
 import io.github.mangi.eta.agent.model.provider.AgentHttpClient
 import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
 import io.github.mangi.eta.agent.imagegen.ImageGenToolExecutor
 import io.github.mangi.eta.agent.memory.AgentMemoryContext
+import io.github.mangi.eta.agent.memory.MemoryBoundProvider
 import io.github.mangi.eta.agent.memory.AgentMemoryContextBuilder
 import io.github.mangi.eta.agent.memory.ConversationMemoryPins
-import io.github.mangi.eta.agent.roleplay.CharacterMemoryTools
 import io.github.mangi.eta.agent.project.ProjectRunContext
-import io.github.mangi.eta.agent.roleplay.RoleplayRunContext
 import io.github.mangi.eta.agent.terminal.TerminalExecutionContext
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskRunContext
+import io.github.mangi.eta.agent.prompt.PromptCustomizationStore
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskToolExecutor
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
@@ -65,6 +73,7 @@ import io.github.mangi.eta.data.mind.MindVolume
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.ScheduledTaskSessionMode
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
+import io.github.mangi.eta.data.datastore.SettingsDataStore
 import io.github.mangi.eta.data.repository.ImageGenSettingsRepository
 import io.github.mangi.eta.data.repository.McpServerRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
@@ -129,12 +138,14 @@ internal class AgentRuntimeRunExecutor(
         var cancelled = false
         var checkpointRecorder: AgentRunCheckpointRecorder? = null
         val timing = AgentRunTiming(AndroidAgentLogger)
+        val capabilities = AgentToolCapabilitiesCache({ AgentToolCapabilities.capture(appContext) })
 
-        // 失败清理需要在 try 外拿到会话 id。
-        var memoryConversationId: String? = null
+        var openViking: OpenVikingMemoryRun? = null
         val result = try {
             val contextWindow = request.config.knownContextWindow
-            checkpointRecorder = AgentRunCheckpointRecorder.create(appContext, request)
+            checkpointRecorder = AgentRunCheckpointRecorder.create(appContext, snapshotRequest(request))
+            runCatching { AgentRunCheckpointStore.saveSupplements(appContext, snapshotRequest(request)) }
+                .onFailure { AndroidAgentLogger.warn("Background job checkpoint failed: type=${it.safeLogType()}") }
             entrySurfaceGuard = EntrySurfaceGuard.from(
                 handoff = request.handoff,
                 logger = AndroidAgentLogger,
@@ -150,6 +161,9 @@ internal class AgentRuntimeRunExecutor(
                 cacheRoot = appContext.cacheDir,
                 baseClient = AgentHttpClient.client,
                 sharedCache = PublicGitHubSkillSource.processCache,
+                bearerTokenProvider = {
+                    runCatching { runBlocking { McpServerRepository.githubCopilotMcpBearerToken() } }.getOrNull()
+                },
             )
             val skillContext = runCatching {
                 SkillContext(
@@ -160,7 +174,12 @@ internal class AgentRuntimeRunExecutor(
                 AndroidAgentLogger.warn("Agent skill index load skipped: type=${error.safeLogType()}")
                 SkillContext.EMPTY
             }
-            val memoryEnabled = runBlocking { AgentMemoryRepository.isEnabled() }
+            val isMindPulseRun = request.handoff?.source == AgentRuntimeWire.ETA_MIND_PULSE_HANDOFF_SOURCE
+            // Pulse research gets only the approved topic and its own sandbox, never private memory.
+            val memoryPolicy = runBlocking { SettingsDataStore.memoryPolicy() }.let {
+                if (isMindPulseRun) it.copy(backend = MemoryBackend.OFF) else it
+            }
+            fun currentMemoryPolicy() = memoryPolicy.restrictedTo(runBlocking { SettingsDataStore.memoryPolicy() })
             val uiPayload = request.handoff
                 ?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
                 ?.let { AgentUiHandoffPayload.from(it.payload) }
@@ -170,38 +189,31 @@ internal class AgentRuntimeRunExecutor(
                 ?.let(ScheduledTaskRunContext::fromAdapterPayload)
             val conversationId = uiPayload?.conversationId
                 ?.takeIf { it.isNotBlank() }
-            memoryConversationId = conversationId
-            val roleplayContext = conversationId?.let { id ->
-                runBlocking { RoleplayRunContext.resolve(appContext, id, contextWindow, memoryEnabled) }
-            }
             val baseTerminalContext = TerminalExecutionContext.capture(appContext)
             val projectContext = conversationId?.let { id ->
                 runBlocking { ProjectRunContext.resolve(appContext, id, baseTerminalContext) }
             }
             val effectiveTerminalContext = projectContext?.applyTo(baseTerminalContext) ?: baseTerminalContext
-            if (request.operation == AgentRuntimeWire.OP_REWRITE_REPLY) {
-                require(roleplayContext != null) {
-                    AppStrings.get(R.string.runtime_err_rewrite_roleplay_only, "只有角色会话可以改写角色回复")
+            val browserKey = AgentConversationIdentity.fromHandoff(request.handoff, request.runId)
+            val runtimeState = AgentRunConversationState(appContext, conversationId)
+            val isJobNotice = uiPayload?.promptSupplement?.source == AgentRuntimeWire.SUPPLEMENT_SOURCE_BACKGROUND_JOB
+            val inputId = uiPayload?.promptMessageId(request.runId) ?: "user-${request.runId}"
+            val remoteMemory = if (memoryPolicy.openViking && supportsHistoryTool(request.operation)) {
+                OpenVikingMemoryRun.start(
+                    appContext, request, conversationId ?: browserKey, inputId, runController,
+                    initialInputIsJobNotice = isJobNotice,
+                )
+            } else null
+            openViking = remoteMemory
+            fun providerForRun(config: AgentModelClient.ModelConfig) =
+                MemoryBoundProvider(ProviderClientFactory.getClient(config)) {
+                    currentMemoryPolicy() == memoryPolicy &&
+                        (remoteMemory == null || remoteMemory.access.sameConnection(
+                            runBlocking { SettingsDataStore.openVikingSettings() },
+                        ))
                 }
-                val target = request.rewriteTargetMessageId?.takeIf { it.isNotBlank() && it.length <= 256 }
-                    ?: throw IllegalArgumentException(
-                        AppStrings.get(R.string.runtime_err_rewrite_target_missing, "缺少有效的角色回复目标")
-                    )
-                require(runBlocking {
-                    EtaDatabase.get(appContext).conversationDao().hasAssistantMessage(conversationId, target)
-                }) {
-                    AppStrings.get(
-                        R.string.runtime_err_rewrite_target_not_found,
-                        "角色回复目标不存在或不属于当前会话",
-                    )
-                }
-            }
-            val characterMemoryTools = roleplayContext?.let { roleplay ->
-                CharacterMemoryTools(appContext, roleplay.characterId) {
-                    runBlocking { AgentMemoryRepository.isEnabled() }
-                }
-            }
-            val memoryContext = if (memoryEnabled) {
+            val memoryLifecycle = AgentRuntimeMemoryLifecycle(conversationId) { remoteMemory?.compacted(it) }
+            val memoryContext = if (currentMemoryPolicy().local) {
                 runCatching {
                     ConversationMemoryPins.contextFor(
                         conversationId = conversationId,
@@ -223,16 +235,24 @@ internal class AgentRuntimeRunExecutor(
                 io.github.mangi.eta.agent.device.RootAccess.awaitOrRetryIfPreviouslyGranted(appContext)
             }
             val pendingSkillConflict = PendingSkillConflictCapabilityParser.parse(request.history)
-            val isMindPulseRun = request.handoff?.source == AgentRuntimeWire.ETA_MIND_PULSE_HANDOFF_SOURCE
             if (isMindPulseRun) {
                 pulseGate = MindPulseSandboxRegistry.get(request.runId)?.gate
                     ?: ProactiveActionGate(initiallyTainted = true)
             }
+            val frozenToolMode = runtimeState.restored?.frozenPrefix
+                ?.takeUnless { it.reselectNativeGroupsOnResume }?.toolLoadingMode
+            val toolLoadingMode = conversationId?.let { Prefs.resolveToolLoadingMode(it, frozenToolMode) }
+                ?: Prefs.toolLoadingMode()
+            val mcpDeferred = Prefs.mcpToolExposureDeferred()
             val mcpSnapshot = if (isMindPulseRun || scheduledRunContext?.capabilities?.mcpTools == false) {
                 McpRunSnapshot.EMPTY
             } else {
                 runBlocking {
-                    runCatching { McpRunSnapshot.load() }.getOrElse { throwable ->
+                    runCatching {
+                        McpRunSnapshot.load(
+                            deferred = mcpDeferred && toolLoadingMode != Prefs.Keys.TOOL_LOADING_MODE_OFF,
+                        )
+                    }.getOrElse { throwable ->
                         AndroidAgentLogger.warnThrottled("agent_mcp_snapshot_failed") {
                             "MCP tool snapshot unavailable: type=${throwable.safeLogType()}"
                         }
@@ -240,8 +260,8 @@ internal class AgentRuntimeRunExecutor(
                     }
                 }
             }
-            val mcpTools = JSONArray().also(mcpSnapshot::appendModelTools)
-            val browserKey = AgentConversationIdentity.fromHandoff(request.handoff, request.runId)
+            val recipesEnabled = !isMindPulseRun && scheduledRunContext?.capabilities?.recipeTools != false &&
+                Prefs.isEnabled(Prefs.Keys.AGENT_SELF_AUTHOR_TOOLS)
             val targetBrowserSession = if (isMindPulseRun) {
                 lateinit var proactiveSession: AgentBrowserSession
                 proactiveSession = AgentBrowserSession(
@@ -311,10 +331,14 @@ internal class AgentRuntimeRunExecutor(
                         currentPermissions().deviceSensitiveActionTools
                 },
                 supportsImageInput = { request.config.supportsImageInput },
-                memoryToolsEnabled = {
-                    runBlocking { AgentMemoryRepository.isEnabled() }
-                },
-                memoryWritable = roleplayContext == null,
+                memoryPolicy = ::currentMemoryPolicy,
+                recipeGroupsDeferred = toolLoadingMode != Prefs.Keys.TOOL_LOADING_MODE_OFF,
+                recipeToolsEnabled = { recipesEnabled && Prefs.isEnabled(Prefs.Keys.AGENT_SELF_AUTHOR_TOOLS) },
+                memoryWritable = targetBrowserRunId == request.runId,
+                onRootChecked = capabilities::invalidate,
+                originConversationId = conversationId?.takeIf { targetBrowserRunId == request.runId },
+                openVikingAccess = remoteMemory?.access,
+                explicitStoreSource = { remoteMemory?.explicitStoreSource(it) },
                 screenshotExcludedPackages = {
                     entrySurfaceGuard?.consumeScreenshotExcludedPackages().orEmpty()
                 },
@@ -424,33 +448,34 @@ internal class AgentRuntimeRunExecutor(
                 runController = runController,
             )
             val runTools = buildRunTools(
-                mcpTools = mcpTools,
                 subagentAllowed = subagentAllowed(),
                 includeHistoryTool = historyTool != null,
-                includeCharacterMemoryTools = characterMemoryTools != null && memoryEnabled,
                 includeScheduledManageTool = !isMindPulseRun && scheduledRunContext == null &&
                     supportsHistoryTool(request.operation),
                 includeScheduledSelfRunTools = !isMindPulseRun && scheduledRunContext != null,
                 includeImageGenTool = imageGenEnabled,
             )
-            val scheduledToolFilter: ((JSONArray) -> JSONArray)? =
-                when {
-                    pulseGate != null -> pulseGate::filterTools
-                    scheduledRunContext != null && !scheduledRunContext.capabilities.guiTools -> { sourceTools ->
-                        JSONArray().also { filtered ->
-                            for (index in 0 until sourceTools.length()) {
-                                val tool = sourceTools.getJSONObject(index)
-                                val name = tool.optJSONObject("function")?.optString("name").orEmpty()
-                                if (!AgentToolRequirements.requiresGuiControl(name)) {
-                                    filtered.put(tool)
-                                }
-                            }
-                        }
-                    }
-                    else -> null
-                }
+            // Only an interactive chat may receive paired-device tools. Children inherit runTools alone.
+            val remote = if (uiPayload != null && !isJobNotice &&
+                request.operation == AgentRuntimeWire.OP_CHAT
+            ) {
+                val devices = runCatching { RemoteDevices.all(appContext) }.getOrDefault(emptyList())
+                RemoteAgentTools(
+                    devices = devices,
+                    endpoint = { RemoteDevices.endpoint(appContext, it) },
+                    runId = request.runId,
+                    controller = runController,
+                    vision = request.config.supportsImageInput,
+                    terminalEnabled = { request.config.terminalTools && currentPermissions().terminalTools },
+                    enabled = { Prefs.isToolEnabled(it) },
+                )
+            } else null
+            val scheduledToolFilter = pulseGate?.let { it::filterTools } ?: scheduledRunContext?.toolFilter()
             val deviceProfile = AgentDeviceProfile.current()
             val extraSystemContext = listOfNotNull(
+                "OpenViking 长期记忆在本次会话不可用。不要尝试读取旧本地记忆或声称已保存。".takeIf {
+                    memoryPolicy.openViking && remoteMemory == null && !isMindPulseRun && scheduledRunContext == null
+                },
                 projectContext?.buildSystemGuidance()?.takeIf { it.isNotBlank() },
                 scheduledRunContext?.buildSystemGuidance()?.takeIf { it.isNotBlank() },
             ).joinToString("\n\n")
@@ -465,6 +490,7 @@ internal class AgentRuntimeRunExecutor(
                 sessionScopeKey = browserKey,
                 conversationId = conversationId,
                 parentController = runController,
+                providerFactory = ::providerForRun,
                 settingsProvider = {
                     runBlocking { RuntimeConfigRepository.subagentSettings() }
                 },
@@ -510,18 +536,6 @@ internal class AgentRuntimeRunExecutor(
                             )
                         } else if (subCall.name == AgentConversationToolCatalog.READ_HISTORY && historyTool != null) {
                             historyTool.execute(subCall)
-                        } else if (subCall.name in CharacterMemoryTools.NAMES && characterMemoryTools != null) {
-                            if (!Prefs.isToolEnabled(subCall.name)) {
-                                AgentModelClient.ToolResult(
-                                    JSONObject()
-                                        .put("ok", false)
-                                        .put("code", "TOOL_DISABLED")
-                                        .put("message", "工具 ${subCall.name} 已在工具列表中关闭，本次未执行")
-                                        .toString(),
-                                )
-                            } else {
-                                characterMemoryTools.execute(subCall)
-                            }
                         } else {
                             childRouting.execute(subCall)
                         }
@@ -529,11 +543,15 @@ internal class AgentRuntimeRunExecutor(
                 },
                 skillContext = skillContext,
                 memoryContext = memoryContext,
-                roleplayContext = roleplayContext,
                 extraSystemContext = extraSystemContext,
                 deviceProfile = deviceProfile,
                 additionalToolsProvider = { JSONArray(runTools.toString()) },
                 parentToolFilter = scheduledToolFilter,
+                mcpSnapshot = mcpSnapshot,
+                mcpDeferred = mcpDeferred,
+                toolLoadingMode = toolLoadingMode,
+                mindEnabled = memoryPolicy.mindEnabled,
+                openVikingToolNames = remoteMemory?.toolNames.orEmpty(),
                 forkHistoryProvider = { forkHistoryProviderRef.get().invoke() },
                 executionContext = executor.terminalExecutionContext,
                 onProgress = { progressEvent ->
@@ -547,7 +565,9 @@ internal class AgentRuntimeRunExecutor(
                 },
             )
             val baseRunToolExecutor = AgentModelClient.ToolExecutor { call ->
-                if (call.name in ImageGenToolCatalog.names) {
+                if (call.name in RemoteToolCatalog.names) {
+                    remote?.execute(call) ?: AgentModelClient.ToolResult("""{"ok":false,"code":"TOOL_NOT_AVAILABLE"}""")
+                } else if (call.name in ImageGenToolCatalog.names) {
                     if (!Prefs.isToolEnabled(call.name)) {
                         AgentModelClient.ToolResult(
                             JSONObject()
@@ -588,18 +608,6 @@ internal class AgentRuntimeRunExecutor(
                     }
                 } else if (call.name == AgentConversationToolCatalog.READ_HISTORY && historyTool != null) {
                     historyTool.execute(call)
-                } else if (call.name in CharacterMemoryTools.NAMES && characterMemoryTools != null) {
-                    if (!Prefs.isToolEnabled(call.name)) {
-                        AgentModelClient.ToolResult(
-                            JSONObject()
-                                .put("ok", false)
-                                .put("code", "TOOL_DISABLED")
-                                .put("message", "工具 ${call.name} 已在工具列表中关闭，本次未执行")
-                                .toString(),
-                        )
-                    } else {
-                        characterMemoryTools.execute(call)
-                    }
                 } else routingExecutor.execute(call).also { result ->
                     if (call.name == "memory_write" || call.name == AgentMindToolCatalog.UPDATE) {
                         runCatching { JSONObject(result.content) }.getOrNull()
@@ -619,39 +627,48 @@ internal class AgentRuntimeRunExecutor(
             val effectivePrompt = expandComposerDirectivesPrompt(
                 request = request,
                 directives = trustedDirectives,
+                memoryPolicy = currentMemoryPolicy(),
                 currentConversationId = conversationId,
                 modelContextWindowTokens = contextWindow,
                 skillIndexService = skillIndexService,
                 skillLoader = skillLoader,
                 availableSkillIds = skillContext.installedSkills.mapTo(mutableSetOf()) { it.id },
                 mcpSnapshot = mcpSnapshot,
-                isRoleplay = roleplayContext != null,
             )
             val completedResponse = AgentModelClient.complete(
                 config = request.config,
+                provider = providerForRun(request.config),
                 sessionId = request.effectiveModelSessionId,
                 operationId = request.runId,
-                initialUserMessageId = uiPayload?.promptMessageId(request.runId) ?: "user-${request.runId}",
+                initialUserMessageId = inputId,
+                initialInputIsJobNotice = isJobNotice,
                 initialSupplementIndex = uiPayload?.lastSupplementIndex ?: 0,
-                roleplayContext = roleplayContext,
-                rewriteReply = request.operation == AgentRuntimeWire.OP_REWRITE_REPLY,
                 compactOnly = request.operation == AgentRuntimeWire.OP_COMPACT,
+                promptCustomization = PromptCustomizationStore.load(),
+                frozenPrefix = runtimeState.restored?.frozenPrefix,
+                onFrozenPrefix = runtimeState::saveFrozenPrefix,
+                initialTokenBaseline = runtimeState.restored?.tokenBaseline,
                 onContextSnapshot = { snapshot ->
-                    // 压缩会把历史里的记忆写入摘要掉，下一轮需要重新注入最新记忆。
-                    ConversationMemoryPins.forget(conversationId)
                     val committed = snapshot.copy(operationId = request.runId)
                     AgentRunCheckpointStore.saveContext(appContext, request.runId, committed)
                     session.updateContext(committed)
+                    runtimeState.saveTokenBaseline(snapshot.tokenBaseline)
                 },
                 onTranscript = { transcript ->
                     AgentRunCheckpointStore.saveTranscript(appContext, request.runId, transcript)
                     session.updateTranscript(transcript)
                 },
-                capabilitiesProvider = { AgentToolCapabilities.capture(appContext) },
+                capabilitiesProvider = capabilities,
                 prompt = effectivePrompt,
                 assistantScreenContext = request.assistantScreenContext,
                 extraSystemContext = extraSystemContext,
                 deviceProfile = deviceProfile,
+                mcpProjection = mcpSnapshot,
+                mcpDeferred = mcpDeferred,
+                toolLoadingMode = toolLoadingMode,
+                toolLoadingConversationId = conversationId,
+                recipesEnabled = recipesEnabled,
+                recipeProjectionProvider = { executor.recipeSnapshot(it.rootAvailable) },
                 toolFilter = scheduledToolFilter,
                 maxRounds = if (isMindPulseRun) MindDeepResearchRunner.MAX_RESEARCH_ROUNDS else null,
                 repeatToolBreakerEnabled = isMindPulseRun,
@@ -667,9 +684,17 @@ internal class AgentRuntimeRunExecutor(
                 runController = runController,
                 skillContext = skillContext,
                 memoryContext = memoryContext,
-                additionalTools = runTools,
+                requestContext = remoteMemory,
+                mindEnabled = memoryPolicy.mindEnabled,
+                openVikingToolNames = remoteMemory?.toolNames.orEmpty(),
+                openVikingEnabled = remoteMemory != null,
+                openVikingPrewarm = remoteMemory?.let { it::prewarm },
+                openVikingPromptAfterCompaction = remoteMemory?.let { it::systemPromptAfterCompaction },
+                additionalTools = JSONArray(runTools.toString()).also { remote?.appendTo(it) },
                 executionContext = executor.terminalExecutionContext,
             ) { event ->
+                remoteMemory?.accept(event)
+                memoryLifecycle.accept(event)
                 timing.accept(event)
                 acceptEvent(
                     session,
@@ -688,11 +713,8 @@ internal class AgentRuntimeRunExecutor(
                 transcript = completedResponse.transcript,
                 contextSnapshot = completedResponse.contextSnapshot?.copy(operationId = request.runId),
                 operation = request.operation,
-                rewriteTargetMessageId = request.rewriteTargetMessageId,
             )
         } catch (throwable: Throwable) {
-            // 失败时历史是否完整落盘不确定，放弃固定的记忆快照；记忆未变时重新注入的内容逐字节相同。
-            ConversationMemoryPins.forget(memoryConversationId)
             cancelled = runController.isCancelled || throwable is AgentRunCancelledException
             val modelFailure = throwable as? AgentModelExecutionException
             val message = if (cancelled) {
@@ -735,7 +757,6 @@ internal class AgentRuntimeRunExecutor(
                 transcript = modelFailure?.transcript.orEmpty(),
                 contextSnapshot = modelFailure?.contextSnapshot?.copy(operationId = request.runId) ?: session.contextSnapshot,
                 operation = request.operation,
-                rewriteTargetMessageId = request.rewriteTargetMessageId,
             )
         } finally {
             // 先标记收尾，再释放 GUI 控制权，防止释放胶囊到 session.complete 落盘之间出现灵动岛误提升空窗。
@@ -744,6 +765,7 @@ internal class AgentRuntimeRunExecutor(
             } catch (_: Exception) {
                 // 收尾标记失败不影响后续资源释放。
             }
+            runCatching { openViking?.close() }
             runCatching { toolsBinding?.close() }
             runCatching { toolExecutor?.close() }
             runCatching { guiRun?.close() }
@@ -767,6 +789,10 @@ internal class AgentRuntimeRunExecutor(
         }
 
         if (cancelled && session.isTerminal) {
+            openViking?.finish(false)
+            checkpointRecorder?.let { recorder ->
+                runCatching { recorder.seal(cancelled = true) }
+            }
             runCatching {
                 persistArtifacts(snapshotRequest(request), result, snapshotArchivedEvents(archivedEvents))
             }.onFailure { throwable ->
@@ -794,7 +820,7 @@ internal class AgentRuntimeRunExecutor(
                 if (gate != null) enrichPulseArchivePayload(snapped, gate) else snapped
             }
         val committed = session.complete(result) {
-            runCatching { checkpointRecorder?.seal() }
+            runCatching { checkpointRecorder?.seal(cancelled = cancelled) }
                 .onFailure { throwable ->
                     AndroidAgentLogger.error(
                         "Agent runtime checkpoint seal failed: type=${throwable.safeLogType()}"
@@ -806,7 +832,9 @@ internal class AgentRuntimeRunExecutor(
                         "Agent runtime artifact persistence failed: type=${throwable.safeLogType()}"
                     )
                 }
+            openViking?.finish(result.ok && !runController.isCancelled, result.content)
         }
+        if (!committed) openViking?.finish(false)
         return Outcome(
             result = result,
             entrySurfaceGuard = entrySurfaceGuard,
@@ -855,12 +883,12 @@ internal class AgentRuntimeRunExecutor(
         request: AgentRuntimeWire.RunRequest,
         directives: AgentComposerDirectives,
         currentConversationId: String?,
+        memoryPolicy: MemoryPolicy,
         modelContextWindowTokens: Int?,
         skillIndexService: SkillIndexService,
         skillLoader: SkillLoader,
         availableSkillIds: Set<String>,
         mcpSnapshot: McpRunSnapshot,
-        isRoleplay: Boolean,
     ): String {
         if (directives.isEmpty) return request.prompt
         val enabledMcpServers: List<McpServerSetting> by lazy {
@@ -876,7 +904,10 @@ internal class AgentRuntimeRunExecutor(
         }
         return AgentComposerPromptExpander.expand(
             basePrompt = request.prompt,
-            directives = directives,
+            directives = directives.copy(contextReferences = directives.contextReferences.filter { reference ->
+                reference !is AgentContextReference.MindVault ||
+                    (memoryPolicy.mindEnabled && (reference.target != AgentMindVaultTarget.Memory || memoryPolicy.local))
+            }),
             resolveSkill = { skillId ->
                 val entry = runCatching { skillIndexService.findInstalledSkill(skillId) }
                     .onFailure { throwable ->
@@ -925,7 +956,9 @@ internal class AgentRuntimeRunExecutor(
                     }
                 }
             },
-            readMindVault = { target ->
+            readMindVault = read@ { target ->
+                val current = memoryPolicy.restrictedTo(runBlocking { SettingsDataStore.memoryPolicy() })
+                if (!current.mindEnabled || (target == AgentMindVaultTarget.Memory && !current.local)) return@read null
                 runCatching {
                     when (target) {
                         AgentMindVaultTarget.Memory ->
@@ -943,7 +976,6 @@ internal class AgentRuntimeRunExecutor(
                     }
                 }.getOrNull()
             },
-            isRoleplay = isRoleplay,
             resolveMcpHint = { hint ->
                 resolveMcpHintAgainstEnabledServers(
                     hint = hint,
@@ -960,7 +992,6 @@ internal class AgentRuntimeRunExecutor(
                         conversationId = stored.conversationId,
                         title = stored.title,
                         messages = stored.messages,
-                        isTargetRoleplay = stored.isRoleplay,
                     )
                 }
             },
@@ -973,7 +1004,6 @@ internal class AgentRuntimeRunExecutor(
         val conversationId: String,
         val title: String,
         val messages: List<AgentModelClient.ConversationMessage>,
-        val isRoleplay: Boolean,
     )
 
     private fun loadStoredConversation(targetConversationId: String): StoredConversationRecord? {
@@ -1007,7 +1037,6 @@ internal class AgentRuntimeRunExecutor(
                     conversationId = metadata.id,
                     title = metadata.title,
                     messages = transcript,
-                    isRoleplay = metadata.roleplayJson.isNotBlank(),
                 )
             }.onFailure { throwable ->
                 AndroidAgentLogger.warnThrottled("runtime_cross_conversation_load_failed") {
@@ -1123,7 +1152,6 @@ internal class AgentRuntimeRunExecutor(
             conversationId: String,
             title: String,
             messages: List<AgentModelClient.ConversationMessage>,
-            isTargetRoleplay: Boolean = false,
         ): AgentComposerPromptExpander.ConversationResolution.Found {
             val excerpts = messages.mapIndexedNotNull { index, item ->
                 if (item.role != "user" && item.role != "assistant") return@mapIndexedNotNull null
@@ -1146,7 +1174,6 @@ internal class AgentRuntimeRunExecutor(
                 title = title,
                 messages = excerpts,
                 totalMessages = messages.size,
-                isTargetRoleplay = isTargetRoleplay,
             )
         }
 
@@ -1163,11 +1190,9 @@ internal class AgentRuntimeRunExecutor(
             operation == AgentRuntimeWire.OP_CHAT || operation == AgentRuntimeWire.OP_COMPACT
 
         internal fun buildRunTools(
-            mcpTools: JSONArray,
+            mcpTools: JSONArray = JSONArray(),
             subagentAllowed: Boolean,
             includeHistoryTool: Boolean,
-            includeCharacterMemoryTools: Boolean,
-            isToolEnabled: (String) -> Boolean = Prefs::isToolEnabled,
             includeScheduledManageTool: Boolean = false,
             includeScheduledSelfRunTools: Boolean = false,
             includeImageGenTool: Boolean = false,
@@ -1177,16 +1202,6 @@ internal class AgentRuntimeRunExecutor(
             if (includeScheduledManageTool) ScheduledTaskToolCatalog.appendManageTool(tools)
             if (includeScheduledSelfRunTools) ScheduledTaskToolCatalog.appendSelfRunTools(tools)
             if (includeImageGenTool) ImageGenToolCatalog.appendTo(tools)
-            if (includeCharacterMemoryTools) {
-                val temp = JSONArray().also(CharacterMemoryTools::appendSchemas)
-                for (index in 0 until temp.length()) {
-                    val schema = temp.getJSONObject(index)
-                    val name = schema.getJSONObject("function").getString("name")
-                    if (isToolEnabled(name)) {
-                        tools.put(schema)
-                    }
-                }
-            }
         }
     }
 }

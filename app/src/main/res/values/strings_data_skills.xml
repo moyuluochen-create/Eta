@@ -90,6 +90,7 @@
   <!-- Backup streams, repository, and validation -->
   <string name="backup_err_empty_file">Backup file is empty</string>
   <string name="backup_err_duplicate_field">Backup contains duplicate fields</string>
+  <string name="backup_err_invalid_records">Invalid records in backup</string>
   <string name="backup_err_invalid_record_list">Invalid record list format in backup</string>
   <string name="backup_err_trailing_content">Backup file contains unexpected trailing content</string>
   <string name="backup_err_invalid_format">Invalid backup file format</string>
@@ -105,7 +106,6 @@
   <string name="backup_err_duplicate_message_order">Backup contains duplicate message sort order</string>
   <string name="backup_err_checkpoint_missing_conversation">A context checkpoint in the backup references a missing conversation</string>
   <string name="backup_err_duplicate_checkpoint">Backup contains duplicate context checkpoints</string>
-  <string name="backup_err_invalid_records_or_characters">Backup contains invalid records or character data</string>
   <string name="backup_err_not_eta_backup">This is not an Eta backup file</string>
   <string name="backup_err_unsupported_version">Unsupported Eta backup version: %1$d</string>
   <string name="backup_err_invalid_catalog_revision">Invalid model catalog version in backup</string>
@@ -188,4 +188,5 @@
   <string name="update_err_github_release_http">GitHub Release request failed (HTTP %1$d)</string>
   <string name="update_err_github_release_invalid_json">GitHub Release response is not valid JSON</string>
   <string name="update_err_github_release_missing_fields">GitHub Release response is missing tag_name/html_url</string>
+  <string name="route_skills" translatable="false">Skills</string>
 </resources>

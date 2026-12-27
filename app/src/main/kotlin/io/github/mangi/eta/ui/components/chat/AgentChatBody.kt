@@ -128,6 +128,7 @@ import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolSummaryMessageUi
 import io.github.mangi.eta.ui.model.UserMessageUi
+import io.github.mangi.eta.ui.model.UserMessageOrigin
 import io.github.mangi.eta.ui.model.branchMessageOutline
 import io.github.mangi.eta.ui.model.latestContextUsage
 import io.github.mangi.eta.ui.components.SpeechAutoReadAloud
@@ -158,10 +159,8 @@ import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.roundToInt
 import java.util.Calendar
-import io.github.mangi.eta.ui.components.CharacterAvatar
 import io.github.mangi.eta.ui.components.EtaMascotLogo
 import io.github.mangi.eta.ui.components.LocalAgentBrowserSession
-import io.github.mangi.eta.ui.components.LocalRoleplayChat
 import io.github.mangi.eta.ui.components.captureGlassBackdrop
 import io.github.mangi.eta.ui.components.color
 import io.github.mangi.eta.ui.components.rememberGlassBackdrop
@@ -212,7 +211,6 @@ internal fun AgentChatBody(
     onDeleteMessage: (String) -> Unit,
     onRegenerateMessage: (String) -> Unit,
     onBranchMessage: (String) -> Unit,
-    onSelectReplyCandidate: (String, Int) -> Unit,
     onSuggestionClick: (String) -> Unit,
     onRunTraceClick: () -> Unit,
     onOpenBrowser: () -> Unit,
@@ -237,10 +235,10 @@ internal fun AgentChatBody(
     composerCallbacks: ComposerCallbacks = ComposerCallbacks.Empty,
     modifier: Modifier = Modifier,
 ) {
-    val visibleMessages = remember(messages, messageEdit?.targetMessageId, messageEdit?.preserveFollowingMessages) {
+    val visibleMessages = remember(messages, messageEdit?.targetMessageId) {
         AgentConversationRevisionReducer.visibleMessagesForEdit(
             messages = messages,
-            targetMessageId = messageEdit?.takeUnless { it.preserveFollowingMessages }?.targetMessageId,
+            targetMessageId = messageEdit?.targetMessageId,
         ).filterNot { message ->
             message is AgentMessageUi && message.content.isBlank()
         }
@@ -416,7 +414,6 @@ internal fun AgentChatBody(
                 onDeleteMessage = onDeleteMessage,
                 onRegenerateMessage = onRegenerateMessage,
                 onBranchMessage = onBranchMessage,
-                onSelectReplyCandidate = onSelectReplyCandidate,
                 onSuggestionClick = onSuggestionClick,
                 onRunTraceClick = onRunTraceClick,
                 onOpenBrowser = {
@@ -527,7 +524,6 @@ private fun AgentChatScaffold(
     onDeleteMessage: (String) -> Unit,
     onRegenerateMessage: (String) -> Unit,
     onBranchMessage: (String) -> Unit,
-    onSelectReplyCandidate: (String, Int) -> Unit,
     onSuggestionClick: (String) -> Unit,
     onRunTraceClick: () -> Unit,
     onOpenBrowser: () -> Unit,
@@ -754,7 +750,6 @@ private fun AgentChatScaffold(
                                     onDeleteMessage = onDeleteMessage,
                                     onRegenerateMessage = onRegenerateMessage,
                                     onBranchMessage = onBranchMessage,
-                                    onSelectReplyCandidate = onSelectReplyCandidate,
                                     onEditGeneratedImage = onAttachImage,
                                     messageActionsEnabled = !isStreaming && !isCompacting && messageEdit == null,
                                     editTargetMessageId = messageEdit?.targetMessageId,
@@ -802,7 +797,6 @@ internal fun AgentConversationMessages(
     onDeleteMessage: (String) -> Unit = {},
     onRegenerateMessage: (String) -> Unit = {},
     onBranchMessage: (String) -> Unit = {},
-    onSelectReplyCandidate: (String, Int) -> Unit = { _, _ -> },
     onEditGeneratedImage: ((String) -> Unit)? = null,
     messageActionsEnabled: Boolean = false,
     editTargetMessageId: String? = null,
@@ -1187,12 +1181,9 @@ internal fun AgentConversationMessages(
                                         message.toolName == "browser_use" &&
                                         message.id == currentBrowserMessageId,
                                     showCopyAction = message !is AgentMessageUi ||
-                                        message.characterEditable || message.id in finalResultMessageIds,
+                                        message.id in finalResultMessageIds,
                                     showMessageActions = !assistantOverlay &&
-                                        message.id != openingProactiveReplyId && (
-                                            message.id in finalResultMessageIds ||
-                                                (message is AgentMessageUi && message.characterEditable)
-                                            ),
+                                        message.id != openingProactiveReplyId && message.id in finalResultMessageIds,
                                     messageActionsEnabled = messageActionsEnabled,
                                     showBranchAction = !assistantOverlay && message.id in branchMessageIds,
                                     onBranchMessage = onBranchMessage,
@@ -1200,7 +1191,6 @@ internal fun AgentConversationMessages(
                                     onEditMessage = onEditMessage,
                                     onDeleteMessage = onDeleteMessage,
                                     onRegenerateMessage = onRegenerateMessage,
-                                    onSelectReplyCandidate = onSelectReplyCandidate,
                                     onEditGeneratedImage = if (!assistantOverlay) onEditGeneratedImage else null,
                                 )
                                 if (!assistantOverlay && proactiveLead != null && message.id == openingProactiveReplyId) {
@@ -1428,11 +1418,12 @@ private fun AgentTimelineEntry.contentType(): Any = when (this) {
 private fun AgentChatMessageUi.isWorkProcessMessage(): Boolean =
     this is ThinkingMessageUi ||
         this is ToolSummaryMessageUi ||
+        (this is UserMessageUi && origin == UserMessageOrigin.BackgroundJob) ||
         (this is ToolActivityMessageUi && toolName != ImageGenToolCatalog.TOOL_NAME) ||
         (this is SystemNoticeMessageUi && code == SystemNoticeCode.ModelRetry)
 
 /**
- * 一轮对话（两条用户消息之间）里最后一条终态结果（Agent 正文或停止/报错等系统结果提示）
+ * 一轮对话（两条真人用户消息之间）里最后一条终态结果（Agent 正文或停止/报错等系统结果提示）
  * 视为最终结果，其余为中间步骤。流式传输期间当前轮次尚未结束，最后一轮不标记，
  * 等传输结束后操作栏才出现；之前已结束轮次的最终结果不受影响。
  */
@@ -1444,7 +1435,7 @@ internal fun resolveFinalResultMessageIds(
     var lastResultMessageId: String? = null
     messages.forEach { message ->
         when (message) {
-            is UserMessageUi -> {
+            is UserMessageUi -> if (message.origin == UserMessageOrigin.Human) {
                 lastResultMessageId?.let(ids::add)
                 lastResultMessageId = null
             }
@@ -1463,8 +1454,7 @@ internal fun resolveFinalResultMessageIds(
 
 private fun SystemNoticeMessageUi.isTurnTerminalNotice(): Boolean =
     code != SystemNoticeCode.ContextCompaction &&
-        code != SystemNoticeCode.ModelRetry &&
-        !id.startsWith("rewrite-result-")
+        code != SystemNoticeCode.ModelRetry
 
 @Composable
 internal fun AgentChatBottomBar(
@@ -1596,7 +1586,6 @@ internal fun AgentChatBottomBar(
                         focusInputOnSync = focusInputOnSync,
                         isEditingMessage = messageEdit != null,
                         editHasLaterTurns = messageEdit?.hasLaterTurns == true,
-                        preserveFollowingMessages = messageEdit?.preserveFollowingMessages == true,
                         onSubmit = onSubmit,
                         onInterruptAndSubmit = onInterruptAndSubmit,
                         onSteerQueuedMessage = onSteerQueuedMessage,
@@ -1756,9 +1745,7 @@ private fun EmptyChatState(
     proactiveCallbacks: ProactiveHomeCallbacks = ProactiveHomeCallbacks.Empty,
     modifier: Modifier = Modifier,
 ) {
-    val character = LocalRoleplayChat.current
-    val isCharacterConversation = character != null
-    val hasVisibleDeskNotes = showDeskNotes && !isCharacterConversation && quietDeskDispatches.isNotEmpty()
+    val hasVisibleDeskNotes = showDeskNotes && quietDeskDispatches.isNotEmpty()
     var currentHour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
@@ -1797,70 +1784,36 @@ private fun EmptyChatState(
                     .widthIn(max = EmptyChatMaxContentWidth)
                     .fillMaxWidth(),
                 header = {
-                    if (character != null) {
-                        val isDark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CharacterAvatar(
-                                name = character.characterName,
-                                avatarPath = character.avatarPath,
-                                size = if (isCompactHeight) 52.dp else 68.dp,
-                                shape = CircleShape,
-                                borderWidth = 0.5.dp,
-                                borderColor = if (isDark) {
-                                    Color.White.copy(alpha = 0.14f)
-                                } else {
-                                    Color.Black.copy(alpha = 0.08f)
-                                },
-                            )
-                            Spacer(modifier = Modifier.height(if (isCompactHeight) 8.dp else 14.dp))
-                            Text(
-                                text = character.characterName,
-                                style = MiuixTheme.textStyles.title2.copy(
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = (-0.2).sp,
-                                ),
-                                color = MiuixTheme.colorScheme.onSurface,
-                            )
-                            Spacer(modifier = Modifier.height(if (isCompactHeight) 4.dp else 6.dp))
-                            Text(
-                                text = stringResource(R.string.chat_character_story_start),
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                    Column(
+                        modifier = Modifier.padding(horizontal = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        EtaMascotLogo(compact = isCompactHeight)
+                        Spacer(modifier = Modifier.height(if (isCompactHeight) 10.dp else 16.dp))
+                        Text(
+                            text = stringResource(resolveHomeGreetingRes(currentHour)),
+                            style = MiuixTheme.textStyles.title2.copy(
+                                fontSize = if (isCompactHeight) 19.sp else 21.sp,
+                                lineHeight = if (isCompactHeight) 25.sp else 28.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = (-0.2).sp,
+                            ),
+                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                            textAlign = TextAlign.Center,
+                        )
+                        AnimatedVisibility(
+                            visible = quietDeskDispatches.isEmpty() && focusOverview.activeCount > 0,
+                            enter = fadeIn(animationSpec = tween(durationMillis = 220)) +
+                                expandVertically(expandFrom = Alignment.Top),
+                            exit = fadeOut(animationSpec = tween(durationMillis = 140)) +
+                                shrinkVertically(shrinkTowards = Alignment.Top),
                         ) {
-                            EtaMascotLogo(compact = isCompactHeight)
-                            Spacer(modifier = Modifier.height(if (isCompactHeight) 10.dp else 16.dp))
-                            Text(
-                                text = stringResource(resolveHomeGreetingRes(currentHour)),
-                                style = MiuixTheme.textStyles.title2.copy(
-                                    fontSize = if (isCompactHeight) 19.sp else 21.sp,
-                                    lineHeight = if (isCompactHeight) 25.sp else 28.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = (-0.2).sp,
-                                ),
-                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.88f),
-                                textAlign = TextAlign.Center,
-                            )
-                            AnimatedVisibility(
-                                visible = quietDeskDispatches.isEmpty() && focusOverview.activeCount > 0,
-                                enter = fadeIn(animationSpec = tween(durationMillis = 220)) +
-                                    expandVertically(expandFrom = Alignment.Top),
-                                exit = fadeOut(animationSpec = tween(durationMillis = 140)) +
-                                    shrinkVertically(shrinkTowards = Alignment.Top),
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Spacer(modifier = Modifier.height(if (isCompactHeight) 10.dp else 14.dp))
-                                    QuietDeskFocusSubtitle(
-                                        activeCount = focusOverview.activeCount,
-                                        onClick = { showFocusOverviewSheet = true },
-                                    )
-                                }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Spacer(modifier = Modifier.height(if (isCompactHeight) 10.dp else 14.dp))
+                                QuietDeskFocusSubtitle(
+                                    activeCount = focusOverview.activeCount,
+                                    onClick = { showFocusOverviewSheet = true },
+                                )
                             }
                         }
                     }
@@ -1909,25 +1862,23 @@ private fun EmptyChatState(
             )
         }
 
-        if (!isCharacterConversation) {
-            QuietDeskFocusOverviewSheet(
-                show = showFocusOverviewSheet,
-                overview = focusOverview,
-                onSelectBrief = { brief ->
-                    showFocusOverviewSheet = false
-                    activeBriefSlug = brief.slug
-                    showBriefSheet = true
-                },
-                onDismiss = { showFocusOverviewSheet = false },
-            )
-            ProactiveOriginAndBriefSheet(
-                show = showBriefSheet,
-                originSummary = "",
-                briefSlug = activeBriefSlug,
-                loadBrief = proactiveCallbacks.onLoadBrief,
-                exportBrief = proactiveCallbacks.onExportBriefToWorkspace,
-                onDismiss = { showBriefSheet = false },
-            )
-        }
+        QuietDeskFocusOverviewSheet(
+            show = showFocusOverviewSheet,
+            overview = focusOverview,
+            onSelectBrief = { brief ->
+                showFocusOverviewSheet = false
+                activeBriefSlug = brief.slug
+                showBriefSheet = true
+            },
+            onDismiss = { showFocusOverviewSheet = false },
+        )
+        ProactiveOriginAndBriefSheet(
+            show = showBriefSheet,
+            originSummary = "",
+            briefSlug = activeBriefSlug,
+            loadBrief = proactiveCallbacks.onLoadBrief,
+            exportBrief = proactiveCallbacks.onExportBriefToWorkspace,
+            onDismiss = { showBriefSheet = false },
+        )
     }
 }

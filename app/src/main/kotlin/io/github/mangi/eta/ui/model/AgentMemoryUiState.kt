@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import io.github.mangi.eta.data.mind.MindSettings
 import io.github.mangi.eta.data.mind.MindVolume
+import io.github.mangi.eta.data.model.MemoryBackend
 import io.github.mangi.eta.data.repository.AgentMemoryStore
 
 /** 结构化视图中的单条列表记录或独立 Markdown 段落块 UI 投影（保留 1 起始行号区间用于精确修改/删除）。 */
@@ -75,6 +76,7 @@ internal sealed interface MindPulseUiState {
 @Stable
 internal class MindStudioCallbacks(
     val onSelectVolume: (MindVolume) -> Unit = {},
+    val onManageLocalFile: (Boolean) -> Unit = {},
     val onToggleRawMarkdownMode: () -> Unit = {},
     val onTriggerManualPulse: () -> Unit = {},
     val onAddItem: (volume: MindVolume, sectionTitle: String, text: String) -> Unit = { _, _, _ -> },
@@ -100,7 +102,8 @@ internal class MindStudioCallbacks(
 
 @Immutable
 internal data class AgentMemoryUiState(
-    val enabled: Boolean = true,
+    val backend: MemoryBackend = MemoryBackend.OFF,
+    val managingLocalFile: Boolean = false,
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val draft: String = "",
@@ -117,14 +120,21 @@ internal data class AgentMemoryUiState(
     val mindSettings: MindSettings = MindSettings(),
     val pulseState: MindPulseUiState = MindPulseUiState.Idle,
     val callbacks: MindStudioCallbacks = MindStudioCallbacks.Empty,
+    val openVikingSummary: String = "",
 ) {
+    val localFileVisible: Boolean
+        get() = backend == MemoryBackend.LOCAL || managingLocalFile
+
+    val documentVisible: Boolean
+        get() = activeVolume != MindVolume.MEMORY || localFileVisible
+
     val activeVolumeState: MindVolumeUiState?
-        get() = volumes[activeVolume]
+        get() = volumes[activeVolume].takeIf { documentVisible }
 
     val hasUnsavedChanges: Boolean
         get() = draft != savedContent
 
     val canSave: Boolean
-        get() = !isLoading && !isSaving && hasUnsavedChanges &&
+        get() = documentVisible && !isLoading && !isSaving && activeVolumeState?.hasConflict != true && hasUnsavedChanges &&
             draftBytes <= maxBytes
 }

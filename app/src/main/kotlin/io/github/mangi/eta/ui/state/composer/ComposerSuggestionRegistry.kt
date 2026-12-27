@@ -1,5 +1,6 @@
 package io.github.mangi.eta.ui.state.composer
 
+import io.github.mangi.eta.data.model.MemoryPolicy
 import android.content.Context
 import io.github.mangi.eta.agent.project.ProjectWorkingDirResolver
 import io.github.mangi.eta.agent.skill.SkillCompatibilityChecker
@@ -52,7 +53,6 @@ internal data class ComposerWorkspaceRoot(
 internal data class ComposerQueryContext(
     val isStreaming: Boolean = false,
     val isEditingMessage: Boolean = false,
-    val isRoleplay: Boolean = false,
     val hasMessages: Boolean = false,
     val canCompactContext: Boolean = false,
     val currentConversationId: String? = null,
@@ -695,6 +695,9 @@ internal class WorkspaceFileReferenceProvider(
 // =====================================================================================
 
 internal class MindVaultReferenceProvider(
+    private val policy: suspend () -> MemoryPolicy = {
+        io.github.mangi.eta.data.datastore.SettingsDataStore.memoryPolicy()
+    },
     private val loadBriefs: suspend () -> List<MindBriefSummary>,
 ) : ComposerSuggestionProvider {
     override val id: String = "mind_vault"
@@ -709,8 +712,10 @@ internal class MindVaultReferenceProvider(
     ): List<ScoredComposerSuggestion> {
         if (!context.drillDirectoryPath.isNullOrBlank()) return emptyList()
 
-        val volumes = listOf(
-            Triple("memory", "长期记忆", listOf("memory", "mem", "记忆", "长期记忆")),
+        val access = policy()
+        if (!access.mindEnabled) return emptyList()
+        val volumes = listOfNotNull(
+            Triple("memory", "长期记忆", listOf("memory", "mem", "记忆", "长期记忆")).takeIf { access.local },
             Triple("focus", "正在跟进", listOf("focus", "关注", "跟进", "近期动态", "待办")),
             Triple("rapport", "提醒偏好", listOf("rapport", "偏好", "风格", "提醒偏好")),
         )
@@ -721,7 +726,7 @@ internal class MindVaultReferenceProvider(
             val (icon, kind, subtitle) = when (volume) {
                 "memory" -> Triple(ComposerItemIcon.MEMORY, ComposerItemKind.MIND_MEMORY, "引用 MEMORY.md 长期画像")
                 "focus" -> Triple(ComposerItemIcon.FOCUS, ComposerItemKind.MIND_FOCUS, "引用 FOCUS.md 正在跟进事项")
-                else -> Triple(ComposerItemIcon.RAPPORT, ComposerItemKind.MIND_RAPPORT, "引用 RAPPORT.md 沟通与提醒偏好")
+                else -> Triple(ComposerItemIcon.RAPPORT, ComposerItemKind.MIND_RAPPORT, "引用 RAPPORT.md 提醒策略")
             }
             ScoredComposerSuggestion(
                 item = ComposerSuggestionItem(
@@ -815,7 +820,6 @@ internal class ConversationReferenceProvider(
                 "session:${conversation.id}",
                 "chat:${conversation.id}",
                 conversation.projectName,
-                conversation.characterName,
             )
             val match = ComposerFuzzyMatcher.match(
                 query = effectiveQuery,

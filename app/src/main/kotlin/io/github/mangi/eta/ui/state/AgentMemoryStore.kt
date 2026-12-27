@@ -21,8 +21,12 @@ import io.github.mangi.eta.data.mind.MindVaultRepository
 import io.github.mangi.eta.data.mind.MindVolume
 import io.github.mangi.eta.data.mind.MindVolumeSnapshot
 import io.github.mangi.eta.data.mind.MindWriteResult
+import io.github.mangi.eta.data.model.MemoryBackend
+import io.github.mangi.eta.data.model.OpenVikingLocalStatus
 import io.github.mangi.eta.data.repository.AgentMemoryException
-import io.github.mangi.eta.data.repository.AgentMemoryRepository
+import io.github.mangi.eta.data.repository.OpenVikingCredentialState
+import io.github.mangi.eta.data.repository.OpenVikingSecretStore
+import io.github.mangi.eta.data.repository.OpenVikingSettingsRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import io.github.mangi.eta.ui.model.AgentMemoryUiState
 import io.github.mangi.eta.ui.model.MindBriefReaderUi
@@ -33,10 +37,16 @@ import io.github.mangi.eta.ui.model.MindStructuredItemUi
 import io.github.mangi.eta.ui.model.MindStructuredSectionUi
 import io.github.mangi.eta.ui.model.MindStudioCallbacks
 import io.github.mangi.eta.ui.model.MindVolumeUiState
+import io.github.mangi.eta.ui.model.openVikingSummaryText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -56,6 +66,7 @@ internal class AgentMemoryStore(
 
     private val callbacks = MindStudioCallbacks(
         onSelectVolume = ::selectVolume,
+        onManageLocalFile = ::manageLocalFile,
         onToggleRawMarkdownMode = ::toggleRawMarkdownMode,
         onTriggerManualPulse = ::triggerManualPulse,
         onAddItem = ::addStructuredItem,
@@ -78,59 +89,89 @@ internal class AgentMemoryStore(
     var memoryState by mutableStateOf(AgentMemoryUiState(callbacks = callbacks))
         private set
 
-    fun refreshMemory() {
+    suspend fun observeOpenViking() {
+        try {
+            SettingsDataStore.memoryConfigurationFlow().map { (policy, settings) ->
+                settings to policy.backend
+            }.distinctUntilChanged()
+                .collectLatest { (settings, backend) ->
+                    val (available, connection) = withContext(Dispatchers.IO) {
+                        val available = settings.enabled &&
+                            OpenVikingSecretStore(appContext).credential(settings.secretRevision) is OpenVikingCredentialState.Available
+                        val connection = runCatching { settings.validate(); settings.connectionId() }.getOrNull()
+                        available to connection
+                    }
+                    val active = available && connection != null
+                    fun publish(status: OpenVikingLocalStatus) {
+                        memoryState = memoryState.withBackend(backend).copy(
+                            openVikingSummary = openVikingSummaryText(appContext, settings, status, available),
+                        )
+                    }
+                    publish(OpenVikingLocalStatus())
+                    if (active) {
+                        flow { emitAll(OpenVikingSettingsRepository.statusFlow(appContext, connection)) }
+                            .flowOn(Dispatchers.IO)
+                            .collect { publish(it) }
+                    }
+                }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            AndroidAgentLogger.warnThrottled("openviking_memory_status_failed") {
+                "OpenViking status unavailable: type=${failure.safeLogType()}"
+            }
+        }
+    }
+
+    fun refreshMemory(userInitiated: Boolean = false) {
         ensureObserversStarted()
+        val previousBackend = memoryState.backend
+        val manualVolume = memoryState.activeVolume.takeIf { userInitiated && memoryState.managingLocalFile }
         if (!hasLoadedOnce) {
             memoryState = memoryState.copy(isLoading = true, notice = null, callbacks = callbacks)
         }
         scope.launch(Dispatchers.IO) {
             runCatching {
                 SettingsDataStore.init(appContext)
-                AgentMemoryRepository.init(appContext)
-                val snapshots = MindVolume.entries.associateWith { vol ->
+                val backend = SettingsDataStore.memoryPolicy().backend
+                val snapshots = volumesToRefresh(backend, manualVolume).associateWith { vol ->
                     MindVaultRepository.snapshot(appContext, vol)
                 }
-                val memoryEnabled = AgentMemoryRepository.isEnabled()
                 val mindSettings = SettingsDataStore.mindSettings()
                 val contextWindow = RuntimeConfigRepository.currentRuntimeConfig()?.contextWindow
                 val coreBudget = AgentMemoryContextBuilder.coreBudgetChars(contextWindow)
                 val briefs = loadBriefSummaries()
                 val activeVolume = withContext(Dispatchers.Main) { memoryState.activeVolume }
-                val history = loadHistoryEntries(activeVolume)
+                val history = if (activeVolume in snapshots) loadHistoryEntries(activeVolume) else null
                 LoadedVaultBundle(
                     snapshots = snapshots,
-                    memoryEnabled = memoryEnabled,
+                    backend = backend,
                     mindSettings = mindSettings,
                     coreBudget = coreBudget,
                     briefs = briefs,
                     history = history,
+                    historyVolume = activeVolume,
                 )
             }.fold(
                 onSuccess = { bundle ->
                     withContext(Dispatchers.Main) {
-                        val updatedVolumes = MindVolume.entries.associateWith { vol ->
-                            val snap = bundle.snapshots.getValue(vol)
-                            val prev = memoryState.volumes[vol]
-                            val keepDraft = hasLoadedOnce && prev != null && prev.hasUnsavedChanges
-                            projectVolumeState(
-                                snapshot = snap,
-                                draftOverride = if (keepDraft) prev.draft else null,
-                                preserveConflict = keepDraft && prev.hasConflict,
-                            )
+                        val updatedVolumes = memoryState.volumes + bundle.snapshots.mapValues { (vol, snap) ->
+                            mergeRefreshedVolume(snap, memoryState.volumes[vol])
                         }
                         hasLoadedOnce = true
-                        val currentVol = updatedVolumes.getValue(memoryState.activeVolume)
-                        memoryState = memoryState.copy(
-                            enabled = bundle.memoryEnabled,
-                            isLoading = false,
-                            draft = currentVol.draft,
-                            savedContent = currentVol.savedContent,
-                            draftBytes = currentVol.draftBytes,
-                            maxBytes = currentVol.maxBytes,
+                        val state = if (memoryState.backend == previousBackend) memoryState.withBackend(bundle.backend) else memoryState
+                        val currentVol = updatedVolumes[state.activeVolume].takeIf { state.documentVisible }
+                        memoryState = state.copy(
+                            isLoading = currentVol == null && state.documentVisible && state.isLoading,
+                            draft = currentVol?.draft.orEmpty(),
+                            savedContent = currentVol?.savedContent.orEmpty(),
+                            draftBytes = currentVol?.draftBytes ?: 0,
+                            maxBytes = currentVol?.maxBytes ?: state.activeVolume.maxBytes,
                             coreBudgetChars = bundle.coreBudget,
                             volumes = updatedVolumes,
                             briefs = bundle.briefs,
-                            historyEntries = bundle.history,
+                            historyEntries = bundle.history?.takeIf { state.documentVisible && bundle.historyVolume == state.activeVolume }
+                                ?: state.historyEntries,
                             mindSettings = bundle.mindSettings,
                             callbacks = callbacks,
                         )
@@ -144,11 +185,12 @@ internal class AgentMemoryStore(
                     withContext(Dispatchers.Main) {
                         memoryState = memoryState.copy(
                             isLoading = false,
+                            managingLocalFile = manualVolume == null && memoryState.managingLocalFile,
                             notice = appContext.getString(
                                 R.string.state_ui_failed_to_read_memory_please_try_again_later_caeaa6,
                             ),
                             callbacks = callbacks,
-                        )
+                        ).hideInactiveFile()
                     }
                 },
             )
@@ -184,14 +226,37 @@ internal class AgentMemoryStore(
                 val isCompletedAfterRun = wasRunning && runState is MindPulseRunState.Completed
                 wasRunning = runState is MindPulseRunState.Running
                 if (isCompletedAfterRun && hasLoadedOnce) {
-                    refreshMemory()
+                    refreshMemory(userInitiated = false)
                 }
             }
         }
     }
 
+    private fun AgentMemoryUiState.withBackend(selected: MemoryBackend): AgentMemoryUiState {
+        if (selected == backend) return this
+        return copy(backend = selected, managingLocalFile = false).hideInactiveFile()
+    }
+
+    private fun AgentMemoryUiState.hideInactiveFile(): AgentMemoryUiState {
+        if (documentVisible) return this
+        // Leave any unsaved draft in its volume, never in the currently displayed document.
+        return copy(
+            historyEntries = emptyList(), isRawMarkdownMode = false, isLoading = false,
+            draft = "", savedContent = "", draftBytes = 0, maxBytes = MindVolume.MEMORY.maxBytes,
+        )
+    }
+
+    private fun manageLocalFile(open: Boolean) {
+        if (memoryState.activeVolume != MindVolume.MEMORY || memoryState.backend == MemoryBackend.LOCAL ||
+            memoryState.managingLocalFile == open) return
+        memoryState = memoryState.copy(managingLocalFile = open, isLoading = open).hideInactiveFile()
+        if (open) refreshMemory(userInitiated = true)
+    }
+
     fun selectVolume(volume: MindVolume) {
         if (memoryState.activeVolume == volume && memoryState.volumes.containsKey(volume)) return
+        memoryState = memoryState.copy(activeVolume = volume, managingLocalFile = false).hideInactiveFile()
+        if (!memoryState.documentVisible) return
         val targetVol = memoryState.volumes[volume]
         memoryState = if (targetVol != null) {
             memoryState.copy(
@@ -200,16 +265,22 @@ internal class AgentMemoryStore(
                 savedContent = targetVol.savedContent,
                 draftBytes = targetVol.draftBytes,
                 maxBytes = targetVol.maxBytes,
+                historyEntries = emptyList(),
+                isLoading = false,
                 notice = null,
                 callbacks = callbacks,
             )
         } else {
-            memoryState.copy(activeVolume = volume, notice = null, callbacks = callbacks)
+            memoryState.copy(
+                activeVolume = volume, draft = "", savedContent = "", draftBytes = 0, maxBytes = volume.maxBytes,
+                historyEntries = emptyList(), isLoading = true, notice = null, callbacks = callbacks,
+            )
         }
-        refreshHistory(volume)
+        if (targetVol == null || volume == MindVolume.MEMORY) refreshMemory() else refreshHistory(volume)
     }
 
     private fun toggleRawMarkdownMode() {
+        if (!memoryState.documentVisible) return
         memoryState = memoryState.copy(
             isRawMarkdownMode = !memoryState.isRawMarkdownMode,
             callbacks = callbacks,
@@ -217,7 +288,7 @@ internal class AgentMemoryStore(
     }
 
     private fun triggerManualPulse() {
-        if (memoryState.pulseState is MindPulseUiState.Running) return
+        if (!memoryState.mindSettings.enabled || memoryState.pulseState is MindPulseUiState.Running) return
         scope.launch(Dispatchers.IO) {
             runCatching {
                 MindPulseCoordinator.triggerManualPulse(appContext)
@@ -230,6 +301,7 @@ internal class AgentMemoryStore(
     }
 
     fun updateMemoryDraft(content: String) {
+        if (!memoryState.documentVisible) return
         val active = memoryState.activeVolume
         val bytes = content.toByteArray(Charsets.UTF_8).size
         val currentVol = memoryState.volumes[active] ?: MindVolumeUiState(
@@ -247,15 +319,15 @@ internal class AgentMemoryStore(
         )
     }
 
-    fun setMemoryEnabled(enabled: Boolean) {
+    fun setBackend(backend: MemoryBackend) {
         scope.launch(Dispatchers.IO) {
             runCatching {
-                AgentMemoryRepository.init(appContext)
-                AgentMemoryRepository.setEnabled(enabled)
+                SettingsDataStore.setMemoryBackend(backend)
             }.fold(
                 onSuccess = {
                     withContext(Dispatchers.Main) {
-                        memoryState = memoryState.copy(enabled = enabled, notice = null, callbacks = callbacks)
+                        memoryState = memoryState.withBackend(backend).copy(notice = null, callbacks = callbacks)
+                        if (backend == MemoryBackend.LOCAL) refreshMemory()
                     }
                 },
                 onFailure = { throwable ->
@@ -359,7 +431,7 @@ internal class AgentMemoryStore(
     }
 
     fun clearMemory() {
-        if (memoryState.isSaving) return
+        if (memoryState.isSaving || !memoryState.documentVisible) return
         val volume = memoryState.activeVolume
         val clearedContent = MindMarkdownStructuredCodec.defaultSkeleton(volume)
         val expectedRevision = memoryState.volumes[volume]?.savedRevision.orEmpty()
@@ -518,30 +590,27 @@ internal class AgentMemoryStore(
     }
 
     private fun forgetStructuredItem(volume: MindVolume, item: MindStructuredItemUi) {
-        if (memoryState.isSaving) return
-        val expectedRevision = memoryState.volumes[volume]?.savedRevision?.takeIf { it.isNotBlank() }
+        if (memoryState.isSaving || memoryState.isLoading || volume != memoryState.activeVolume) return
+        val expectedRevision = memoryState.activeVolumeState?.savedRevision?.takeIf { it.isNotBlank() } ?: return
+        val selectedBackend = memoryState.backend
         memoryState = memoryState.copy(isSaving = true, notice = null, callbacks = callbacks)
         scope.launch(Dispatchers.IO) {
             runCatching {
-                MindVaultRepository.deleteSectionItem(
-                    context = appContext,
-                    volume = volume,
-                    startLine = item.startLine,
-                    endLine = item.endLine,
-                    expectedText = item.text,
-                    expectedRevision = expectedRevision,
-                    trustLevel = MindTrustLevel.T0_USER_DIRECT,
-                    reason = "cascade_forget",
+                val backend = SettingsDataStore.memoryPolicy().backend
+                val result = forgetItemIfCurrent(
+                    appContext, volume, item, expectedRevision,
+                    includeLocalMemory = selectedBackend == MemoryBackend.LOCAL && backend == selectedBackend,
                 )
-                val forgetOutcome = MindVaultRepository.cascadeForget(
-                    context = appContext,
-                    query = item.text,
-                    cleanRapport = volume == MindVolume.RAPPORT,
-                )
-                forgetOutcome.dismissedDispatchIds.forEach { id ->
-                    MindProactiveNotificationManager.cancelNotification(appContext, id)
+                if (result is MindWriteResult.Conflict) {
+                    val history = loadHistoryEntries(volume)
+                    withContext(Dispatchers.Main) {
+                        val latest = mergeRefreshedVolume(result.snapshot, memoryState.volumes[volume])
+                        applyVolumeUpdateOnMain(volume, latest, history)
+                        memoryState = memoryState.copy(notice = appContext.getString(R.string.mind_notice_conflict_reloaded))
+                    }
+                    return@launch
                 }
-                val snapshots = MindVolume.entries.associateWith { vol ->
+                val snapshots = volumesToRefresh(backend, volume).associateWith { vol ->
                     MindVaultRepository.snapshot(appContext, vol)
                 }
                 val briefs = loadBriefSummaries()
@@ -550,19 +619,19 @@ internal class AgentMemoryStore(
             }.fold(
                 onSuccess = { (snapshots, briefs, history) ->
                     withContext(Dispatchers.Main) {
-                        val nextVolumes = MindVolume.entries.associateWith { vol ->
-                            projectVolumeState(snapshots.getValue(vol))
+                        val nextVolumes = memoryState.volumes + snapshots.mapValues { (vol, snapshot) ->
+                            mergeRefreshedVolume(snapshot, memoryState.volumes[vol])
                         }
-                        val activeVol = nextVolumes.getValue(memoryState.activeVolume)
+                        val activeVol = nextVolumes[memoryState.activeVolume].takeIf { memoryState.documentVisible }
                         memoryState = memoryState.copy(
                             isSaving = false,
-                            draft = activeVol.draft,
-                            savedContent = activeVol.savedContent,
-                            draftBytes = activeVol.draftBytes,
-                            maxBytes = activeVol.maxBytes,
+                            draft = activeVol?.draft ?: memoryState.draft,
+                            savedContent = activeVol?.savedContent ?: memoryState.savedContent,
+                            draftBytes = activeVol?.draftBytes ?: memoryState.draftBytes,
+                            maxBytes = activeVol?.maxBytes ?: memoryState.maxBytes,
                             volumes = nextVolumes,
                             briefs = briefs,
-                            historyEntries = if (memoryState.activeVolume == volume) {
+                            historyEntries = if (memoryState.documentVisible && memoryState.activeVolume == volume) {
                                 history
                             } else {
                                 memoryState.historyEntries
@@ -577,6 +646,7 @@ internal class AgentMemoryStore(
                     }
                 },
                 onFailure = { throwable ->
+                    if (throwable is CancellationException) throw throwable
                     AndroidAgentLogger.warnThrottled("mind_item_forget_failed") {
                         "Mind cascade forget failed: type=${throwable.safeLogType()}"
                     }
@@ -596,7 +666,7 @@ internal class AgentMemoryStore(
         scope.launch(Dispatchers.IO) {
             val entries = runCatching { loadHistoryEntries(volume) }.getOrDefault(emptyList())
             withContext(Dispatchers.Main) {
-                if (memoryState.activeVolume == volume) {
+                if (memoryState.documentVisible && memoryState.activeVolume == volume) {
                     memoryState = memoryState.copy(historyEntries = entries, callbacks = callbacks)
                 }
             }
@@ -731,51 +801,14 @@ internal class AgentMemoryStore(
     }
 
     private fun deleteBrief(slug: String) {
-        val targetSummary = memoryState.briefs.firstOrNull { it.slug == slug }
-        val activeVolSnapshot = memoryState.activeVolume
         scope.launch(Dispatchers.IO) {
             runCatching {
-                val forgetOutcome = MindVaultRepository.cascadeForget(
-                    context = appContext,
-                    query = targetSummary?.title.orEmpty(),
-                    topicKey = targetSummary?.topicKey?.takeIf { it.isNotBlank() },
-                    briefSlug = slug,
-                )
-                forgetOutcome.dismissedDispatchIds.forEach { id ->
-                    MindProactiveNotificationManager.cancelNotification(appContext, id)
-                }
-                val snapshots = MindVolume.entries.associateWith { vol ->
-                    MindVaultRepository.snapshot(appContext, vol)
-                }
+                // Match exactly one slug. Titles and topic keys can be shared with unrelated notes.
+                val outcome = MindVaultRepository.cascadeForget(context = appContext, briefSlug = slug)
+                outcome.dismissedDispatchIds.forEach { MindProactiveNotificationManager.cancelNotification(appContext, it) }
                 val briefs = loadBriefSummaries()
-                val history = loadHistoryEntries(activeVolSnapshot)
-                Triple(snapshots, briefs, history)
-            }.onSuccess { (snapshots, briefs, history) ->
                 withContext(Dispatchers.Main) {
-                    val nextVolumes = MindVolume.entries.associateWith { vol ->
-                        val prev = memoryState.volumes[vol]
-                        val keepDraft = prev != null && prev.hasUnsavedChanges
-                        projectVolumeState(
-                            snapshot = snapshots.getValue(vol),
-                            draftOverride = if (keepDraft) prev.draft else null,
-                            preserveConflict = keepDraft && prev.hasConflict,
-                        )
-                    }
-                    val activeVol = nextVolumes.getValue(memoryState.activeVolume)
-                    memoryState = memoryState.copy(
-                        draft = activeVol.draft,
-                        savedContent = activeVol.savedContent,
-                        draftBytes = activeVol.draftBytes,
-                        maxBytes = activeVol.maxBytes,
-                        volumes = nextVolumes,
-                        briefs = briefs,
-                        historyEntries = if (memoryState.activeVolume == activeVolSnapshot) {
-                            history
-                        } else {
-                            memoryState.historyEntries
-                        },
-                        callbacks = callbacks,
-                    )
+                    memoryState = memoryState.copy(briefs = briefs)
                 }
             }.onFailure { throwable ->
                 if (throwable is CancellationException) throw throwable
@@ -866,7 +899,7 @@ internal class AgentMemoryStore(
         history: List<MindHistoryEntryUi>,
     ) {
         val updatedVolumes = memoryState.volumes + (volume to nextVol)
-        val isActive = memoryState.activeVolume == volume
+        val isActive = memoryState.documentVisible && memoryState.activeVolume == volume
         memoryState = memoryState.copy(
             isSaving = false,
             draft = if (isActive) nextVol.draft else memoryState.draft,
@@ -920,14 +953,60 @@ internal class AgentMemoryStore(
 
     private data class LoadedVaultBundle(
         val snapshots: Map<MindVolume, MindVolumeSnapshot>,
-        val memoryEnabled: Boolean,
+        val backend: MemoryBackend,
         val mindSettings: MindSettings,
         val coreBudget: Int,
         val briefs: List<MindBriefSummaryUi>,
-        val history: List<MindHistoryEntryUi>,
+        val history: List<MindHistoryEntryUi>?,
+        val historyVolume: MindVolume,
     )
 
     companion object {
+        /** A pulse completion is an observer callback, never a request to open the old local file. */
+        internal fun volumesToRefresh(backend: MemoryBackend, manualVolume: MindVolume?): List<MindVolume> =
+            MindVolume.entries.filter { it != MindVolume.MEMORY || backend == MemoryBackend.LOCAL || it == manualVolume }
+
+        /** A stale selection must never delete related items or create suppression records. */
+        internal suspend fun forgetItemIfCurrent(
+            context: Context,
+            volume: MindVolume,
+            item: MindStructuredItemUi,
+            expectedRevision: String,
+            includeLocalMemory: Boolean,
+        ): MindWriteResult {
+            val result = MindVaultRepository.deleteSectionItem(
+                context = context,
+                volume = volume,
+                startLine = item.startLine,
+                endLine = item.endLine,
+                expectedText = item.text,
+                expectedRevision = expectedRevision,
+                trustLevel = MindTrustLevel.T0_USER_DIRECT,
+                reason = "cascade_forget",
+            )
+            if (result is MindWriteResult.Conflict || (volume == MindVolume.MEMORY && !includeLocalMemory)) {
+                return result
+            }
+            val outcome = MindVaultRepository.cascadeForget(
+                context = context,
+                query = item.text,
+                cleanRapport = volume == MindVolume.RAPPORT,
+                includeLocalMemory = includeLocalMemory,
+            )
+            outcome.dismissedDispatchIds.forEach { MindProactiveNotificationManager.cancelNotification(context, it) }
+            return result
+        }
+
+        /** Retaining an edit across a pulse or tab refresh requires surfacing a changed base. */
+        internal fun mergeRefreshedVolume(snapshot: MindVolumeSnapshot, previous: MindVolumeUiState?): MindVolumeUiState {
+            val edit = previous?.takeIf { it.hasUnsavedChanges && it.draft != snapshot.content }
+            return projectVolumeState(
+                snapshot = snapshot,
+                draftOverride = edit?.draft,
+                preserveConflict = edit != null && (edit.hasConflict || edit.savedRevision != snapshot.revision),
+            )
+        }
+
         internal fun projectVolumeState(
             snapshot: MindVolumeSnapshot,
             draftOverride: String? = null,

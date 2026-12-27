@@ -3,12 +3,13 @@ package io.github.mangi.eta.agent.model
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.model.provider.AssistantStopReason
 import io.github.mangi.eta.agent.model.provider.EndpointKind
+import io.github.mangi.eta.agent.prompt.SystemPromptSegment
 import org.json.JSONObject
 
 /**
  * 运行时统一不可变消息模型。
  *
- * 循环、上下文压缩、角色投影与协议适配器统一基于强类型消息流转；
+ * 循环、上下文压缩与协议适配器统一基于强类型消息流转；
  * 各协议在网络边界按白名单生成请求 JSON，避免把内部运行期标记混入请求体。
  */
 internal sealed interface AgentMessage {
@@ -17,7 +18,9 @@ internal sealed interface AgentMessage {
     data class System(
         val content: String,
         override val messageId: String = "",
-        val isCharacterPersona: Boolean = false,
+        /** PromptStudio labels are local metadata. Providers serialize only content. */
+        val segment: SystemPromptSegment? = null,
+        val overridden: Boolean = false,
     ) : AgentMessage
 
     data class User(
@@ -29,9 +32,14 @@ internal sealed interface AgentMessage {
         val screenContext: String = "",
         /** 标记单次运行起点，供需要原生步骤连续性的协议区分本次运行与历史记录。 */
         val isRunStart: Boolean = false,
+        /** Request-only remote memory, pinned per human turn and compaction epoch. */
+        val openVikingContext: String = "",
     ) : AgentMessage {
         val isTransientObservation: Boolean
             get() = origin == AgentUserTurnOrigin.OBSERVATION
+
+        val isHuman: Boolean
+            get() = origin == AgentUserTurnOrigin.PROMPT || origin == AgentUserTurnOrigin.STEERING
 
         val isRealUserPrompt: Boolean
             get() = origin == AgentUserTurnOrigin.PROMPT
@@ -151,11 +159,9 @@ internal sealed interface AgentMessage {
         fun system(
             content: String,
             messageId: String = "",
-            isCharacterPersona: Boolean = false,
         ): System = System(
             content = content,
             messageId = messageId,
-            isCharacterPersona = isCharacterPersona,
         )
 
         fun userText(
@@ -289,6 +295,7 @@ internal enum class AgentUserTurnOrigin {
     PROMPT,
     STEERING,
     OBSERVATION,
+    JOB_NOTICE,
     COMPACTION_PROMPT,
 }
 
@@ -324,6 +331,7 @@ internal data class AgentCompactionSummaryMeta(
     val archiveId: String = "",
     val compactedUserTurns: Int = 0,
     val summaryThroughUserTurn: Int = 0,
+    val epochId: String = "",
 )
 
 /**

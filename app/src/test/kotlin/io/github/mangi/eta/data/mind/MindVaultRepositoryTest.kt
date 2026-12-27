@@ -310,6 +310,7 @@ class MindVaultRepositoryTest {
 
         val nowMs = 5_000L
         val result = MindVaultRepository.cascadeForget(
+            includeLocalMemory = true,
             context = appContext,
             query = "京都",
             topicKey = "kyoto-trip",

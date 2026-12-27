@@ -5,7 +5,6 @@ import io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentMindToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentTerminalToolCatalog
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
-import io.github.mangi.eta.agent.roleplay.CharacterMemoryTools
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.tool.AgentConsolidatedTools
@@ -29,7 +28,7 @@ import org.json.JSONObject
  * 后台主动深研脉冲（`eta_mind_pulse`）的确定性三环安全门禁与单向污点防外泄防火墙。
  *
  * - **Ring 0（自主放行）**：时间/位置上下文、公开网页检索与读取、独立只读离屏 `browser_use`（硬禁输入/表单提交/弹窗确认）、
- *   非凭据类本机只读查询、`memory_get`、`mind_read` 以及受沙箱约束的 `mind_write_brief`；
+ *   非凭据类本机只读查询、受限的 `mind_read` 以及受沙箱约束的 `mind_write_brief`；
  * - **Ring 1（非阻塞挂起）**：`calendar` 新增/更新、`note` 新建、`alarm` 设闹钟/计时器、`open_uri` ——
  *   序列化为 [PendingActionProposal] 并立即返回 `QUEUED_FOR_USER_APPROVAL`，绝不在后台阻塞等待用户；
  * - **Ring 2（硬屏蔽）**：终端/文件工具、系统/设备控制、删除动作、全部屏幕 GUI 操控、凭据与短信验证码读取（`read_credentials` / `read_sms_code` / `wifi_credentials`）、
@@ -219,8 +218,15 @@ internal class ProactiveActionGate(
                 }
             }
 
-            "memory_get", AgentMindToolCatalog.READ ->
-                Decision.Allow(toolCall, marksTainted = true)
+            AgentMindToolCatalog.READ -> {
+                if (io.github.mangi.eta.data.mind.MindVolume.fromWireName(rawArgs.optString("volume")) ==
+                    io.github.mangi.eta.data.mind.MindVolume.MEMORY
+                ) {
+                    Decision.Blocked(code = CODE_RING2_BLOCKED, message = "后台深研不能读取本地长期记忆")
+                } else {
+                    Decision.Allow(toolCall, marksTainted = true)
+                }
+            }
 
             AgentMindToolCatalog.WRITE_BRIEF -> {
                 // 强制锁定在心智书房简报沙箱内，禁止后台自动导出到终端工作区。
@@ -569,8 +575,8 @@ internal class ProactiveActionGate(
             add("run_command")
             add("read_image")
             add("device_control")
+            add("memory_get")
             add("memory_write")
-            addAll(CharacterMemoryTools.NAMES)
             add(AgentMindToolCatalog.UPDATE)
             add(AgentMindToolCatalog.FORGET)
             add("skills_install_from_github")

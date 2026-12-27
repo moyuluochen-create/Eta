@@ -1,5 +1,7 @@
 package io.github.mangi.eta.ui.app
 
+import io.github.mangi.eta.data.model.MemoryBackend
+
 import android.os.Bundle
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.data.datastore.SettingsDataStore
@@ -76,7 +78,7 @@ class StartupConversationPolicyTest {
                 it.copy(
                     selectedProviderId = "provider-keep",
                     selectedModelId = "model-keep",
-                    memoryEnabled = false,
+                    memoryBackend = MemoryBackend.OFF,
                 )
             }
             RuntimeConfigRepository.setStartupConversationMode(StartupConversationMode.RESUME_LAST)
@@ -92,7 +94,7 @@ class StartupConversationPolicyTest {
             val after = SettingsDataStore.settings()
             assertEquals("provider-keep", after.selectedProviderId)
             assertEquals("model-keep", after.selectedModelId)
-            assertEquals(false, after.memoryEnabled)
+            assertEquals(MemoryBackend.OFF, after.memoryBackend)
         } finally {
             SettingsDataStore.updateSettings { before }
         }

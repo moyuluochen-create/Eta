@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import io.github.mangi.eta.agent.memory.PrivateMemoryFiles
 import io.github.mangi.eta.agent.model.AgentFileReference
 import io.github.mangi.eta.agent.model.AgentFileReferenceKind
 import io.github.mangi.eta.agent.model.hasUnsupportedControlCharacter
@@ -22,20 +23,9 @@ internal class AgentFileReferenceGateway(
     private val resolveDocumentPath: (Uri) -> String? = { null },
     private val importDocument: ((Uri) -> Resolution)? = null,
     private val rootAvailable: () -> Boolean = { RootAccess.isGranted },
+    private val privateMemoryFiles: PrivateMemoryFiles? = null,
     private val executeRootCommand: (String) -> BoundedRootCommandExecutor.Result,
 ) {
-    constructor(logger: AgentLogger) : this(
-        executeRootCommand = { command ->
-            BoundedRootCommandExecutor(logger).use { executor ->
-                executor.execute(
-                    command = command,
-                    timeoutMillis = VALIDATION_TIMEOUT_MS,
-                    maxOutputBytes = MAX_VALIDATION_OUTPUT_BYTES,
-                )
-            }
-        }
-    )
-
     constructor(
         context: Context,
         logger: AgentLogger,
@@ -44,6 +34,7 @@ internal class AgentFileReferenceGateway(
         resolveDocumentPath = { uri -> queryLocalDocumentPath(context.applicationContext, uri) },
         importDocument = { uri -> importDocumentUri(context.applicationContext, uri) },
         rootAvailable = rootAvailable,
+        privateMemoryFiles = PrivateMemoryFiles(context),
         executeRootCommand = { command ->
             BoundedRootCommandExecutor(logger, rootAvailable).use { executor ->
                 executor.execute(
@@ -69,7 +60,7 @@ internal class AgentFileReferenceGateway(
         val mappedPath = documentId?.let { mapPrimaryStorageDocument(uri.authority, it) }
             ?: resolveDocumentPath(uri)
         val resolved = mappedPath?.let { resolveAbsolutePath(it, expectedKind) }
-        if (resolved is Resolution.Success) return resolved
+        if (resolved is Resolution.Success || resolved == Resolution.Failure(Error.PrivateMemory)) return resolved
         if (expectedKind == AgentFileReferenceKind.File && uri.scheme == "content") {
             importDocument?.let { return it(uri) }
         }
@@ -88,6 +79,7 @@ internal class AgentFileReferenceGateway(
         ) {
             return Resolution.Failure(Error.InvalidPath)
         }
+        if (privateMemoryFiles?.blocks(File(path)) == true) return Resolution.Failure(Error.PrivateMemory)
         val localResult = resolveAsApp(path, expectedKind)
         if (localResult is Resolution.Success || !rootAvailable()) return localResult
         if (localResult is Resolution.Failure && localResult.error == Error.TypeMismatch) return localResult
@@ -118,6 +110,7 @@ internal class AgentFileReferenceGateway(
         ) {
             return Resolution.Failure(Error.InvalidPath)
         }
+        if (privateMemoryFiles?.blocks(File(canonicalPath)) == true) return Resolution.Failure(Error.PrivateMemory)
         if (expectedKind != null && kind != expectedKind) {
             return Resolution.Failure(Error.TypeMismatch)
         }
@@ -173,6 +166,7 @@ internal class AgentFileReferenceGateway(
         TypeMismatch,
         RootUnavailable,
         AccessDenied,
+        PrivateMemory,
         ImportFailed,
         InsufficientStorage,
         ValidationTimedOut,

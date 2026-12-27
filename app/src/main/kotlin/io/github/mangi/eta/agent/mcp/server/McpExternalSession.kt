@@ -42,7 +42,6 @@ internal class McpExternalSession(
         context = appContext,
         logger = AndroidAgentLogger,
         browserRunId = runId,
-        memoryToolsEnabled = { false },
         memoryWritable = false,
         guiControl = guiRun,
         rootAvailable = rootAvailable,

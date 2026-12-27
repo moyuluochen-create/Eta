@@ -3,8 +3,8 @@ package io.github.mangi.eta.ui.state
 import android.content.Context
 import androidx.room.withTransaction
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
-import io.github.mangi.eta.agent.roleplay.RoleplayBinding
-import io.github.mangi.eta.agent.roleplay.RoleplayMessageState
+import io.github.mangi.eta.agent.model.AgentTokenEstimator
+import io.github.mangi.eta.agent.runtime.AgentConversationRuntimeState
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.repository.ConversationBranchRepository
@@ -40,8 +40,23 @@ internal class AgentConversationPersistence(initial: AgentConversationStore.Snap
     ): AgentChatHomeUiState = mutex.withLock {
         val database = EtaDatabase.get(context)
         val state = database.withTransaction {
-            ConversationBranchRepository.create(database, sourceId, targetMessageId, branchId, title, now)
-            checkNotNull(AgentConversationStore.loadConversation(context, branchId))
+            ConversationBranchRepository.create(
+                database, sourceId, targetMessageId, branchId, title, now,
+                inheritRuntimeState = AgentConversationRuntimeState.Companion::inheritBranchBaseline,
+            )
+            val loaded = checkNotNull(AgentConversationStore.loadConversation(context, branchId))
+            val dao = database.conversationDao()
+            val runtime = AgentConversationRuntimeState.decode(dao.contextCheckpointRow(branchId)?.let { checkpoint ->
+                dao.restoreText("conversation_context_checkpoints", branchId, "runtime", checkpoint.runtimeStateJson)
+            })
+            runtime.tokenBaseline?.let { baseline ->
+                val updated = baseline.copy(
+                    messageCount = loaded.history.size,
+                    fingerprint = AgentTokenEstimator.fingerprint(loaded.history),
+                )
+                if (updated != baseline) dao.updateRuntimeState(branchId, runtime.copy(tokenBaseline = updated).encode())
+            }
+            loaded
         }
         val content = Content(state, title, now, projectId = projectId)
         saved = saved + (branchId to content)
@@ -101,8 +116,6 @@ internal class AgentConversationPersistence(initial: AgentConversationStore.Snap
         val projectId: String?,
         val reasoningEffort: ReasoningEffort,
         val appliedRuntimeRunIds: List<String>,
-        val roleplay: RoleplayBinding?,
-        val roleplayMessages: RoleplayMessageState,
         val modelId: String?,
         val messages: List<AgentChatMessageUi>,
         val history: List<AgentModelClient.ConversationMessage>,
@@ -118,7 +131,6 @@ internal class AgentConversationPersistence(initial: AgentConversationStore.Snap
             projectId: String? = null,
         ) : this(
             title, updatedAt, isPinned, projectId, state.reasoningEffort, state.appliedRuntimeRunIds,
-            state.roleplay, if (state.roleplay == null) RoleplayMessageState() else state.roleplayMessages,
             state.modelId, state.messages, state.history, state.journal.ifEmpty { state.history },
             state.isConversationLoaded, state.messageStartIndex,
         )
@@ -127,7 +139,6 @@ internal class AgentConversationPersistence(initial: AgentConversationStore.Snap
             title == other.title && updatedAt == other.updatedAt && isPinned == other.isPinned &&
                 projectId == other.projectId &&
                 reasoningEffort == other.reasoningEffort &&
-                appliedRuntimeRunIds == other.appliedRuntimeRunIds && roleplay == other.roleplay &&
-                roleplayMessages == other.roleplayMessages && modelId == other.modelId
+                appliedRuntimeRunIds == other.appliedRuntimeRunIds && modelId == other.modelId
     }
 }

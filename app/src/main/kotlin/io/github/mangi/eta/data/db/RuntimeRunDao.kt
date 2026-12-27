@@ -29,12 +29,12 @@ internal interface RuntimeRunDao : ChunkedTextDao {
         contextSnapshotJson = restoreText("runtime_inflight_runs", row.runId, "contextSnapshotJson", row.contextSnapshotJson),
     )
 
-    @Query("SELECT run_id, handoff_id, handoff_source, handoff_payload, dismiss_entry_surface, ok, operation, rewrite_target_message_id, created_at FROM runtime_results ORDER BY created_at ASC LIMIT :limit")
+    @Query("SELECT run_id, handoff_id, handoff_source, handoff_payload, dismiss_entry_surface, ok, operation, created_at FROM runtime_results ORDER BY created_at ASC LIMIT :limit")
     suspend fun pendingResultHeaders(limit: Int): List<RuntimeResultHeader>
 
     @Query(
         "SELECT run_id, handoff_id, handoff_source, handoff_payload, dismiss_entry_surface, " +
-            "ok, operation, rewrite_target_message_id, created_at " +
+            "ok, operation, created_at " +
             "FROM runtime_results WHERE handoff_source = :source " +
             "ORDER BY created_at ASC LIMIT :limit"
     )
@@ -210,6 +210,12 @@ internal interface RuntimeRunDao : ChunkedTextDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertInFlightEvent(event: RuntimeInFlightEventEntity)
+
+    @Query("SELECT handoff_payload FROM runtime_inflight_runs WHERE run_id = :runId")
+    suspend fun inFlightHandoffPayload(runId: String): String?
+
+    @Query("UPDATE runtime_inflight_runs SET handoff_payload = :payload WHERE run_id = :runId")
+    suspend fun updateInFlightHandoffPayload(runId: String, payload: String)
 
     @Query("UPDATE runtime_inflight_runs SET updated_at = :updatedAt WHERE run_id = :runId")
     suspend fun touchInFlightRun(runId: String, updatedAt: Long)

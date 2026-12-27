@@ -1,7 +1,9 @@
 package io.github.mangi.eta.agent.runtime
 
+import io.github.mangi.eta.agent.model.AgentContextSnapshot
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,17 +11,67 @@ import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
 import io.github.mangi.eta.agent.runtime.ipc.AgentUiHandoffPayload
 
 class AgentContinuationBuilderTest {
+    @Test fun jobNoticePreservesHistoryAndSupplementProvenance() {
+        val payload = AgentUiHandoffPayload("conversation",
+            promptSupplement = AgentUiHandoffPayload.Supplement(7, "上轮续接", 1),
+            supplements = listOf(AgentUiHandoffPayload.Supplement(9, "人类补充", 2)))
+        val request = AgentRuntimeWire.RunRequest("old", "上轮续接", modelConfig(), emptyList(),
+            history = listOf(AgentModelClient.ConversationMessage("user", "早先任务")),
+            handoff = AgentRuntimeWire.EntryHandoff("old", AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, payload.toJson()),
+            modelSessionId = "model-session")
+        val transcript = listOf(AgentModelClient.ConversationMessage("assistant", "完成上轮"))
+        val base = AgentContinuationBaseStore.Base("conversation", "old", request, null, transcript, 1)
+        val next = AgentContinuationBuilder.buildJobNotice(base, "完成通知", "job-1", "next", 123)
+        assertEquals(listOf("早先任务", "上轮续接", "完成上轮"), next.history.map { it.content })
+        assertEquals("user-old-supplement-7", next.history[1].messageId)
+        assertEquals("model-session", next.effectiveModelSessionId)
+        assertEquals(AgentRuntimeWire.OP_CHAT, next.operation)
+        assertTrue(next.images.isEmpty())
+        assertEquals("完成通知", next.prompt)
+        assertEquals("next", next.runId)
+        val handoff = checkNotNull(next.handoff)
+        assertEquals(AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, handoff.source)
+        assertFalse(handoff.dismissEntrySurfaceOnForegroundOperation)
+        val result = AgentUiHandoffPayload.from(handoff.payload)
+        assertEquals(AgentUiHandoffPayload.ORIGIN_JOB_WAKEUP, result.origin)
+        val supplement = checkNotNull(result.promptSupplement)
+        assertEquals(10, supplement.index)
+        assertEquals(AgentRuntimeWire.SUPPLEMENT_SOURCE_BACKGROUND_JOB, supplement.source)
+        assertEquals("job-1", supplement.jobId)
+        assertEquals(123L, supplement.createdAt)
+        assertEquals("user-next-supplement-10", result.promptMessageId("next"))
+    }
+
+    @Test fun jobNoticePrefersSnapshotToFallbackTranscript() {
+        val request = AgentRuntimeWire.RunRequest("old", "原输入", modelConfig(), emptyList())
+        val snapshot = AgentContextSnapshot(
+            operationId = "old", messages = listOf(AgentModelClient.ConversationMessage("user", "快照")))
+        val base = AgentContinuationBaseStore.Base("conversation", "old", request, snapshot,
+            listOf(AgentModelClient.ConversationMessage("assistant", "不应重复")), 1)
+        val next = AgentContinuationBuilder.buildJobNotice(base, "通知", "job")
+        assertEquals(snapshot.messages, next.history)
+    }
+
+    @Test fun oldHandoffAndRuntimeStateDefaultToHumanAndZeroJobWakes() {
+        val old = """{"type":"agent_ui_handoff","version":2,"conversationId":"c","supplements":[{"index":2,"text":"补充","createdAt":1}]}"""
+        val payload = AgentUiHandoffPayload.from(old)
+        assertEquals(AgentUiHandoffPayload.ORIGIN_USER, payload.origin)
+        assertEquals(AgentRuntimeWire.SUPPLEMENT_SOURCE_USER, payload.supplements.single().source)
+        assertEquals("", payload.supplements.single().jobId)
+        assertEquals(0, AgentConversationRuntimeState.decode("""{"version":1}""").consecutiveJobWakes)
+        assertEquals(3, AgentConversationRuntimeState.decode(AgentConversationRuntimeState(consecutiveJobWakes = 3).encode()).consecutiveJobWakes)
+    }
+
+
     @Test
-    fun rewriteAndCompactionCannotBecomeAnOrdinaryToolEnabledContinuation() {
-        listOf(AgentRuntimeWire.OP_REWRITE_REPLY, AgentRuntimeWire.OP_COMPACT).forEach { operation ->
-            val request = AgentRuntimeWire.RunRequest(
-                runId = "run-old", prompt = "原角色回复", config = modelConfig(), images = emptyList(),
-                operation = operation, rewriteTargetMessageId = "assistant-old",
-                handoff = AgentRuntimeWire.EntryHandoff("run-old", AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, "conversation"),
-            )
-            assertThrows(IllegalArgumentException::class.java) {
-                AgentContinuationBuilder.build(request, AgentModelClient.ModelResponse.Text("改写正文"), "继续")
-            }
+    fun compactionCannotBecomeAnOrdinaryToolEnabledContinuation() {
+        val request = AgentRuntimeWire.RunRequest(
+            runId = "run-old", prompt = "会话摘要", config = modelConfig(), images = emptyList(),
+            operation = AgentRuntimeWire.OP_COMPACT,
+            handoff = AgentRuntimeWire.EntryHandoff("run-old", AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, "conversation"),
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            AgentContinuationBuilder.build(request, AgentModelClient.ModelResponse.Text("压缩正文"), "继续")
         }
     }
 

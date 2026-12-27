@@ -2,11 +2,16 @@ package io.github.mangi.eta.ui.state
 
 import android.content.Context
 import io.github.mangi.eta.agent.model.AgentConversationCodec
+import io.github.mangi.eta.agent.model.AgentContextSession
+import io.github.mangi.eta.agent.model.AgentContextTokenBaseline
+import io.github.mangi.eta.agent.model.AgentMessage
+import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.model.provider.AgentModelClient.ConversationMessage
-import io.github.mangi.eta.agent.roleplay.CharacterCardCodec
-import io.github.mangi.eta.agent.roleplay.RoleplayBinding
-import io.github.mangi.eta.agent.roleplay.RoleplayMessageLink
-import io.github.mangi.eta.agent.roleplay.RoleplayMessageState
+import io.github.mangi.eta.agent.model.AgentTokenEstimator
+import io.github.mangi.eta.agent.runtime.AgentConversationRuntimeState
+import io.github.mangi.eta.agent.runtime.AgentRunController
+import io.github.mangi.eta.agent.runtime.FrozenPrefixState
+import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import io.github.mangi.eta.data.db.ChunkedTextDao
 import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.model.ReasoningEffort
@@ -18,6 +23,7 @@ import io.github.mangi.eta.ui.model.PendingImageUi
 import io.github.mangi.eta.ui.model.QueuedMessageUi
 import io.github.mangi.eta.ui.model.UserMessageUi
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -114,6 +120,81 @@ class AgentConversationBranchPersistenceTest {
     }
 
     @Test
+    fun branchAfterChunkedSummaryKeepsCompactedHistoryAndIndependentTrimmedJournal() = runBlocking {
+        val full = conversation(10)
+        val summary = ConversationMessage("assistant", "摘要事实".repeat(6_000), contextSummary = true,
+            compactedUserTurns = 6, summaryThroughUserTurn = 6)
+        val source = full.copy(history = listOf(summary) + full.journal.drop(12))
+        val persistence = AgentConversationPersistence()
+        persistence.save(context, snapshot(source))
+        assertTrue(dao.contextCheckpointRow("source")!!.historyJson.startsWith(ChunkedTextDao.REFERENCE_PREFIX))
+
+        val child = persistence.branch(context, "source", "assistant-8-0", "child", "分支", 2L)
+        assertEquals(source.history.take(7).map { it.content }, child.history.map { it.content })
+        assertEquals(full.journal.take(18).map { it.content }, child.journal.map { it.content })
+        assertTrue(child.history.first().contextSummary)
+        assertFalse(child.history.any { it.content == "回答 0" || it.content == "回答 9" })
+        assertEquals(ConversationBranchBoundary.remapId("child", "assistant-8"), child.history.last().messageId)
+        assertEquals(source.history, AgentConversationStore.loadConversation(context, "source")!!.history)
+        dao.deleteConversation("source")
+        EtaDatabase.closeForTests()
+        assertEquals(child.history, AgentConversationStore.loadConversation(context, "child")!!.history)
+        assertEquals(child.journal, AgentConversationStore.loadConversation(context, "child")!!.journal)
+    }
+
+    @Test
+    fun branchCopiesRuntimeUsageAndReanchorsFingerprintAfterMessageIdRemapping() = runBlocking {
+        val source = conversation(10)
+        val config = AgentModelClient.ModelConfig(baseUrl = "https://example.invalid", apiKey = "fixture",
+            model = "fixture", systemPrompt = "", contextWindow = 256_000)
+        val baseline = AgentContextTokenBaseline(77_655, source.history.size,
+            AgentTokenEstimator.fingerprint(source.history), AgentTokenEstimator.json(JSONArray()),
+            AgentTokenEstimator.modelKey(config), estimateScale = 0.7, compactionNoProgressCount = 2,
+            compactionCooldownRemaining = 16)
+        val runtime = AgentConversationRuntimeState(
+            tokenBaseline = baseline,
+            frozenPrefix = FrozenPrefixState(
+                epoch = FrozenPrefixState.Epoch("m", "r", "c"),
+                capabilities = AgentToolCapabilities(rootAvailable = false),
+                prompt = FrozenPrefixState.Prompt("[]"),
+                publishedToolsJson = "[\"x\"]" + " ".repeat(24_000),
+            ),
+        )
+        val persistence = AgentConversationPersistence()
+        persistence.save(context, snapshot(source))
+        dao.updateRuntimeState("source", runtime.encode())
+        assertTrue(dao.contextCheckpointRow("source")!!.runtimeStateJson.startsWith(ChunkedTextDao.REFERENCE_PREFIX))
+
+        val child = persistence.branch(context, "source", "assistant-8-0", "child", "分支", 2L)
+        val checkpoint = dao.contextCheckpoint("child")!!
+        assertTrue(checkpoint.runtimeStateJson.isNotBlank())
+        val copiedRuntime = AgentConversationRuntimeState.decode(checkpoint.runtimeStateJson)
+        assertNull(copiedRuntime.frozenPrefix)
+        val copied = copiedRuntime.tokenBaseline!!
+        assertTrue(copied.lastContextTokens in 1..77_655)
+        assertEquals(child.history.size, copied.messageCount)
+        assertEquals(baseline.prefixTokens, copied.prefixTokens)
+        assertEquals(baseline.modelKey, copied.modelKey)
+        assertEquals(0.7, copied.estimateScale, 0.0)
+        assertEquals(16, copied.compactionCooldownRemaining)
+        assertNotEquals(baseline.fingerprint, copied.fingerprint)
+        assertTrue(copied.matches(child.history, config))
+        val messages = child.history.mapNotNullTo(mutableListOf(), AgentConversationCodec::toAgentMessage)
+        messages.add(AgentMessage.userText("分支首条新消息"))
+        val expected = copied.lastContextTokens + AgentTokenEstimator.messages(
+            AgentConversationCodec.transcript(messages, 0).drop(copied.messageCount),
+        )
+        val session = AgentContextSession(config, messages, 0, "branch", io.github.mangi.eta.agent.model.provider.openai.OpenAiChatCompletionsProvider,
+            AgentRunController(), {}, {}, initialTokenBaseline = copied)
+        session.prepareRequest(emptyList())
+        assertEquals(expected, session.effectiveTokens())
+        assertTrue(session.effectiveTokens() > AgentTokenEstimator.messages(AgentConversationCodec.transcript(messages, 0)))
+        dao.deleteConversation("source")
+        EtaDatabase.closeForTests()
+        assertEquals(copiedRuntime, AgentConversationRuntimeState.decode(dao.contextCheckpoint("child")!!.runtimeStateJson))
+    }
+
+    @Test
     fun queuedOldSnapshotsPreserveCommittedBranchUntilPublicationThenAllowDeletion() = runBlocking {
         val initial = snapshot(conversation(100))
         val persistence = AgentConversationPersistence()
@@ -154,52 +235,6 @@ class AgentConversationBranchPersistenceTest {
         val rows = dao.messageRowsPage("child", 10, 0)
         assertTrue(rows.last().content.startsWith(ChunkedTextDao.REFERENCE_PREFIX))
         assertTrue(dao.textChunks("conversation_messages", copied.last().id, "content", 100, 0).isNotEmpty())
-    }
-
-    @Test
-    fun roleplayCandidatesBlockLinksAndGreetingRemainIndependentAcrossRepeatedBranches() = runBlocking {
-        val binding = RoleplayBinding(characterId = "character", characterName = "旅人", userName = "朋友", userDescription = "同行者",
-            cardSnapshotJson = CharacterCardCodec.encodeJson(CharacterCardCodec.create("旅人")))
-        val journal = listOf(ConversationMessage("assistant", "开场白", messageId = "greeting-source"),
-            ConversationMessage("user", "出发", messageId = "user-0"),
-            ConversationMessage("assistant", "第一块\n\n第二块", messageId = "assistant-0"),
-            ConversationMessage("user", "后续问题", messageId = "user-1"),
-            ConversationMessage("assistant", "后续回答", messageId = "assistant-1"))
-        var source = conversation(0).copy(roleplay = binding, history = journal, journal = journal,
-            messages = listOf(AgentMessageUi("greeting-source", "开场白"), UserMessageUi("user-0", "出发"),
-                AgentMessageUi("assistant-0-0", "第一块"), AgentMessageUi("assistant-0-1", "第二块"),
-                UserMessageUi("user-1", "后续问题"), AgentMessageUi("assistant-1-0", "后续回答")),
-            roleplayMessages = RoleplayMessageState(links = mapOf(
-                "greeting-source" to RoleplayMessageLink("greeting-source"), "user-0" to RoleplayMessageLink("user-0"),
-                "assistant-0-0" to RoleplayMessageLink("assistant-0", 0), "assistant-0-1" to RoleplayMessageLink("assistant-0", 1),
-                "user-1" to RoleplayMessageLink("user-1"), "assistant-1-0" to RoleplayMessageLink("assistant-1"))))
-        source = RoleplayConversationReducer.edit(source, "assistant-0-1", "改写第二块")!!
-        source = RoleplayConversationReducer.edit(source, "assistant-1-0", "后续改写")!!
-        val initial = snapshot(source)
-        val persistence = AgentConversationPersistence()
-        persistence.save(context, initial)
-        val child = persistence.branch(context, "source", "assistant-0-1", "child", "分支", 2L)
-        val target = ConversationBranchBoundary.remapId("child", "assistant-0-1")
-        assertEquals(binding, child.roleplay)
-        assertEquals("第一块\n\n改写第二块", child.history.last().content)
-        assertEquals("第一块\n\n第二块", child.journal.last().content)
-        assertEquals(listOf("第二块", "改写第二块"), child.roleplayMessages.revisions.getValue(target).candidates)
-        assertEquals(setOf(target), child.roleplayMessages.revisions.keys)
-        assertTrue(child.messages.first().id.startsWith("greeting-"))
-        assertEquals(1, (child.messages.last() as AgentMessageUi).selectedCandidate)
-
-        val grandchild = persistence.branch(context, "child", target, "grandchild", "再次分支", 3L)
-        assertEquals(child.history.map { it.content }, grandchild.history.map { it.content })
-        val changedChild = RoleplayConversationReducer.select(child, target, 0)!!
-        persistence.save(context, initial.copy(conversationsById = initial.conversationsById + ("child" to changedChild),
-            titles = initial.titles + ("child" to "分支"), updatedAt = initial.updatedAt + ("child" to 2L)))
-        assertEquals("第一块\n\n第二块", AgentConversationStore.loadConversation(context, "child")!!.history.last().content)
-        assertEquals("第一块\n\n改写第二块", AgentConversationStore.loadConversation(context, "grandchild")!!.history.last().content)
-        assertEquals(source.history, AgentConversationStore.loadConversation(context, "source")!!.history)
-
-        val greeting = persistence.branch(context, "child", child.messages.first().id, "greeting-child", "开场分支", 4L)
-        assertEquals(1, greeting.messages.size)
-        assertEquals("开场白", greeting.history.single().content)
     }
 
     @Test

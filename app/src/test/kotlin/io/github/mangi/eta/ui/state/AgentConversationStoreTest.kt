@@ -3,14 +3,11 @@ package io.github.mangi.eta.ui.state
 import android.content.Context
 import io.github.mangi.eta.agent.model.AgentConversationCodec
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
-import io.github.mangi.eta.agent.roleplay.CharacterCardCodec
-import io.github.mangi.eta.agent.roleplay.RoleplayBinding
-import io.github.mangi.eta.agent.roleplay.RoleplayMessageLink
-import io.github.mangi.eta.agent.roleplay.RoleplayMessageState
 import io.github.mangi.eta.data.db.ConversationEntity
 import io.github.mangi.eta.data.db.ConversationMessageEntity
 import io.github.mangi.eta.data.db.ConversationStateEntity
 import io.github.mangi.eta.data.db.EtaDatabase
+import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
 import io.github.mangi.eta.ui.model.AgentMessageUi
@@ -41,6 +38,32 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "en-rUS")
 class AgentConversationStoreTest {
+    @Test
+    fun reloadingInterruptedActivitiesHasTerminalStatusAndChildSnapshot() = runBlocking {
+        val child = SubagentActivitySnapshot(subagentId = "sub_1", currentAction = "正在启动…")
+        val messages = listOf(
+            ToolActivityMessageUi("child", "subagent", ToolActivityStatusUi.Running, "explore", command = child.encode()),
+            ToolActivityMessageUi("shell", "terminal", ToolActivityStatusUi.Running, "command"),
+            ToolActivityMessageUi("legacy", "subagent", ToolActivityStatusUi.Unknown, "explore", command = child.encode()),
+            ToolActivityMessageUi("failed", "subagent", ToolActivityStatusUi.Failed, "explore", command = child.encode(),
+                resultSummary = "SUBAGENT_NOT_FOUND"),
+        )
+        AgentConversationStore.save(context, "interrupted", mapOf("interrupted" to AgentChatHomeUiState(
+            messages = messages, input = "", isStreaming = true, thinkingEnabled = false)),
+            mapOf("interrupted" to "test"), mapOf("interrupted" to 1L))
+        EtaDatabase.closeForTests()
+        val loaded = AgentConversationStore.loadConversation(context, "interrupted")!!.messages.filterIsInstance<ToolActivityMessageUi>()
+        val children = loaded.filter { it.toolName == "subagent" }
+        assertEquals(3, children.size)
+        assertTrue(children.all { it.status == ToolActivityStatusUi.Failed && !it.resultSummary.isNullOrBlank() })
+        children.forEach {
+            val snapshot = SubagentActivitySnapshot.decode(it.command)!!
+            assertEquals(if (it.id == "failed") SubagentActivitySnapshot.STATUS_FAILED else SubagentActivitySnapshot.STATUS_CANCELLED,
+                snapshot.status)
+            assertFalse(snapshot.currentAction.contains("正在启动"))
+        }
+    }
+
     private lateinit var context: Context
 
     @Before
@@ -48,49 +71,6 @@ class AgentConversationStoreTest {
         context = RuntimeEnvironment.getApplication()
         EtaDatabase.closeForTests()
         context.deleteDatabase("eta.db")
-    }
-
-    @Test
-    fun repeatedSavePreservesRoleBindingRevisionsPendingRewriteAndOriginalJournal() = runBlocking {
-        val original = AgentModelClient.ConversationMessage(
-            role = "assistant", content = "原始回答", messageId = "assistant-role-1",
-        )
-        val binding = RoleplayBinding(
-            characterId = "character-1",
-            cardSnapshotJson = CharacterCardCodec.encodeJson(CharacterCardCodec.create("旅人")),
-            characterName = "旅人", userName = "朋友", userDescription = "同行的伙伴",
-        )
-        val state = AgentChatHomeUiState(
-            messages = listOf(AgentMessageUi(id = original.messageId, content = original.content, isStreaming = false)),
-            input = "", isStreaming = false, thinkingEnabled = false,
-            journal = listOf(original), history = listOf(original), roleplay = binding,
-            roleplayMessages = RoleplayMessageState(
-                links = mapOf(original.messageId to RoleplayMessageLink(original.messageId)),
-                pendingRewrites = mapOf("rewrite-in-flight" to original.messageId),
-            ),
-        )
-        var role = RoleplayConversationReducer.edit(state, original.messageId, "用户修订的回答")!!
-        repeat(2) {
-            AgentConversationStore.save(
-                context, "role", mapOf("role" to role, "ordinary" to AgentChatHomeUiState(
-                    messages = listOf(UserMessageUi(id = "ordinary-user", content = "查看电量")),
-                    input = "", isStreaming = false, thinkingEnabled = false,
-                )), mapOf("role" to "旅人", "ordinary" to "查看电量"), mapOf("role" to 1L, "ordinary" to 2L),
-            )
-            val restored = AgentConversationStore.load(context)
-            role = restored.conversationsById.getValue("role")
-            assertEquals(binding, role.roleplay)
-            assertEquals(listOf(original), role.journal)
-            assertEquals("用户修订的回答", role.history.single().content)
-            assertEquals("rewrite-in-flight", role.roleplayMessages.pendingRewrites.keys.single())
-            assertEquals(listOf("原始回答", "用户修订的回答"), role.roleplayMessages.revisions.getValue(original.messageId).candidates)
-            assertEquals(2, (role.messages.single() as AgentMessageUi).candidateCount)
-            assertEquals(null, restored.conversationsById.getValue("ordinary").roleplay)
-            assertTrue(restored.conversationsById.getValue("ordinary").roleplayMessages.revisions.isEmpty())
-        }
-        val switched = RoleplayConversationReducer.select(role, original.messageId, 0)!!
-        assertEquals("原始回答", switched.history.single().content)
-        assertEquals(listOf(original), switched.journal)
     }
 
     @Test
@@ -355,7 +335,7 @@ class AgentConversationStoreTest {
         val dao = EtaDatabase.get(context).conversationDao()
         dao.insertConversations(listOf(
             ConversationEntity("active", "当前", false, createdAt = 1L, updatedAt = 2L),
-            ConversationEntity("dormant", "未打开", false, revisionsJson = "invalid deferred revisions",
+            ConversationEntity("dormant", "未打开", false,
                 createdAt = 1L, updatedAt = 1L),
         ))
         dao.insertMessages(listOf(ConversationMessageEntity("dormant-last", "dormant", 0, "assistant", "内容".repeat(20_000))))
@@ -367,28 +347,6 @@ class AgentConversationStoreTest {
         assertTrue(dormant.history.isEmpty())
         assertTrue(dormant.journal.isEmpty())
         assertEquals(256, (dormant.messages.single() as AgentMessageUi).content.length)
-    }
-
-    @Test
-    fun unloadedCharacterKeepsItsIdentityWithoutRetainingTheCard() = runBlocking {
-        val base = AgentChatHomeUiState(messages = emptyList(), input = "", isStreaming = false, thinkingEnabled = false)
-        val role = base.copy(roleplay = RoleplayBinding(
-            characterId = "character", cardSnapshotJson = "角色😀".repeat(20_000), characterName = "旅人",
-            avatarPath = "/test/avatar.png", userDescription = "很长的用户设定".repeat(5_000),
-        ))
-        AgentConversationStore.save(context, "active", mapOf("active" to base, "role" to role),
-            mapOf("active" to "当前", "role" to "旅人"), mapOf("active" to 2L, "role" to 1L))
-
-        val placeholder = AgentConversationStore.load(context).conversationsById.getValue("role")
-
-        assertFalse(placeholder.isConversationLoaded)
-        assertEquals(null, placeholder.roleplay)
-        assertEquals("旅人", placeholder.conversationCharacterName)
-        assertEquals("/test/avatar.png", placeholder.conversationCharacterAvatarPath)
-        val unloaded = AgentConversationStore.unloadConversation(role)
-        assertEquals(null, unloaded.roleplay)
-        assertEquals("旅人", unloaded.conversationCharacterName)
-        assertEquals("/test/avatar.png", unloaded.conversationCharacterAvatarPath)
     }
 
     @Test
@@ -537,32 +495,6 @@ class AgentConversationStoreTest {
 
         assertTrue(snapshot.conversationsById.isEmpty())
         assertEquals(null, snapshot.selectedConversationId)
-    }
-
-    @Test
-    fun characterGreetingIsLocalAndOrdinaryNewConversationReturnsToEta() {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        try {
-            val state = AgentAppState(context, scope)
-            val binding = RoleplayBinding(
-                "local-character", CharacterCardCodec.encodeJson(CharacterCardCodec.create("旅人")),
-                "旅人", userName = "小林",
-            )
-            state.startCharacterConversation(binding, "你好，{{user}}，我是{{char}}。")
-            assertFalse(state.homeState.isStreaming)
-            assertEquals("你好，小林，我是旅人。", (state.homeState.messages.single() as AgentMessageUi).content)
-            assertEquals(binding, state.homeState.roleplay)
-            assertTrue(state.homeState.appliedRuntimeRunIds.isEmpty())
-            assertTrue(state.homeState.roleplayMessages.pendingRewrites.isEmpty())
-
-            state.createConversation()
-            assertEquals(null, state.homeState.roleplay)
-            assertTrue(state.homeState.history.isEmpty())
-            assertTrue(state.homeState.messages.isEmpty())
-            assertFalse(state.homeState.isStreaming)
-        } finally {
-            scope.cancel()
-        }
     }
 
     @Test

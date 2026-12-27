@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.data.mind.MindMarkdownStructuredCodec
 import io.github.mangi.eta.data.mind.MindVolume
+import io.github.mangi.eta.data.model.MemoryBackend
 import io.github.mangi.eta.ui.components.DialogActions
 import io.github.mangi.eta.ui.components.FooterHint
 import io.github.mangi.eta.ui.components.PageBottomSpacer
@@ -91,7 +92,6 @@ import io.github.mangi.eta.ui.model.MindPulseUiState
 import io.github.mangi.eta.ui.model.MindStructuredItemUi
 import io.github.mangi.eta.ui.model.MindVolumeUiState
 import io.github.mangi.eta.ui.state.AgentMemoryStore
-import java.text.NumberFormat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -110,6 +110,7 @@ import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassDialogButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
 import top.yukonga.miuix.kmp.glass.GlassPopupItem
@@ -133,12 +134,14 @@ import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.RotateLeft
 import top.yukonga.miuix.kmp.icon.symbol.Tune
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.utils.springAnimateToPage
+import java.text.NumberFormat
 
 private val StudioTabsOrder = listOf(
     MindVolume.FOCUS,
@@ -168,6 +171,9 @@ internal fun AgentMemoryScreen(
     onAction: (AgentMemoryAction) -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    androidx.compose.runtime.DisposableEffect(state.callbacks) {
+        onDispose { state.callbacks.onManageLocalFile(false) }
+    }
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     val initialTabIndex = remember(state.activeVolume) {
@@ -282,7 +288,8 @@ internal fun AgentMemoryScreen(
         MindVolume.RAPPORT -> tabRapportLabel
     }
     val isPulsing = state.pulseState is MindPulseUiState.Running
-    val canClear = !state.isLoading && !state.isSaving && activeVolumeState.draft.isNotEmpty()
+    val canClear = state.documentVisible && !state.isLoading && !state.isSaving && activeVolumeState.draft.isNotEmpty()
+    val canPulse = state.mindSettings.enabled && !state.isLoading && !isPulsing
     val pulseActionLabel = stringResource(R.string.mind_action_pulse_now)
 
     PageScaffold(
@@ -293,11 +300,11 @@ internal fun AgentMemoryScreen(
         actions = {
             GlassIconButton(
                 onClick = {
-                    if (!isPulsing && !state.isLoading) {
+                    if (canPulse) {
                         state.callbacks.onTriggerManualPulse()
                     }
                 },
-                modifier = if (isPulsing || state.isLoading) {
+                modifier = if (!canPulse) {
                     Modifier.semantics {
                         contentDescription = pulseActionLabel
                         disabled()
@@ -313,7 +320,7 @@ internal fun AgentMemoryScreen(
                         painter = rememberSymbolPainter(MiuixIcons.Symbol.Refresh),
                         contentDescription = pulseActionLabel,
                         modifier = Modifier.size(28.dp),
-                        tint = if (!state.isLoading) {
+                        tint = if (canPulse) {
                             MiuixTheme.colorScheme.onSurface
                         } else {
                             MiuixTheme.colorScheme.disabledOnSecondaryVariant
@@ -394,6 +401,7 @@ internal fun AgentMemoryScreen(
                     },
                 ) {
                     GlassPopupItem(
+                        enabled = state.documentVisible && !state.isLoading,
                         text = stringResource(
                             if (state.isRawMarkdownMode) {
                                 R.string.mind_menu_structured_view
@@ -416,7 +424,7 @@ internal fun AgentMemoryScreen(
                     GlassPopupItem(
                         text = stringResource(R.string.mind_action_history),
                         icon = rememberSymbolVector(MiuixIcons.Symbol.RotateLeft),
-                        enabled = !state.isLoading,
+                        enabled = state.documentVisible && !state.isLoading,
                         onClick = {
                             showMoreMenu = false
                             state.callbacks.onRefreshHistory(activeVolume)
@@ -572,7 +580,7 @@ internal fun AgentMemoryScreen(
             )
 
             MindConflictDialog(
-                show = activeVolumeState.hasConflict,
+                show = state.documentVisible && activeVolumeState.hasConflict,
                 volumeLabel = activeVolume.fileName,
                 backdrop = overlayBackdrop,
                 onKeepDraft = { state.callbacks.onDismissConflict(activeVolume) },
@@ -599,9 +607,7 @@ internal fun AgentMemoryScreen(
 
             MindScopeSettingsSheet(
                 show = showScopeSheet,
-                memoryEnabled = state.enabled,
                 mindSettings = state.mindSettings,
-                onSetMemoryEnabled = { onAction(AgentMemoryAction.ToggleEnabled(it)) },
                 onSetMindEnabled = state.callbacks.onSetMindEnabled,
                 onSetMultiSourceEnabled = state.callbacks.onSetMultiSourceEnabled,
                 onSetProactiveNotificationsEnabled = state.callbacks.onSetProactiveNotificationsEnabled,
@@ -640,7 +646,7 @@ internal fun AgentMemoryScreen(
             ) {
                 InfiniteProgressIndicator(size = 24.dp)
             }
-        } else if (state.isRawMarkdownMode) {
+        } else if (state.isRawMarkdownMode && state.documentVisible) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -713,7 +719,14 @@ internal fun AgentMemoryScreen(
                         end = sidePadding,
                     ),
                 ) {
-                    item(key = "${pageVolume.wireName}_pulse_strip") {
+                    if (pageVolume == MindVolume.MEMORY) {
+                        item(key = "memory_backend") { MemoryBackendPreference(state, onAction) }
+                        if (!state.localFileVisible) {
+                            item(key = "memory_bottom_spacer") { PageBottomSpacer() }
+                            return@LazyColumn
+                        }
+                    }
+                    if (state.mindSettings.enabled && pageVolume == MindVolume.FOCUS) item(key = "focus_pulse_strip") {
                         MindPulseStatusStrip(
                             pulseState = visiblePulseState,
                             modifier = Modifier
@@ -860,10 +873,9 @@ internal fun AgentMemoryScreen(
                         FooterHint(
                             text = when (pageVolume) {
                                 MindVolume.FOCUS -> stringResource(R.string.mind_focus_intro)
-                                MindVolume.MEMORY -> stringResource(
-                                    R.string.mind_memory_intro,
-                                    formatStudioNumber(state.coreBudgetChars),
-                                )
+                                MindVolume.MEMORY -> if (state.backend == MemoryBackend.LOCAL) {
+                                    stringResource(R.string.mind_memory_intro, formatStudioNumber(state.coreBudgetChars))
+                                } else stringResource(R.string.memory_inactive_file_hint)
                                 MindVolume.RAPPORT -> stringResource(R.string.mind_rapport_intro)
                             },
                         )
@@ -874,6 +886,46 @@ internal fun AgentMemoryScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MemoryBackendPreference(state: AgentMemoryUiState, onAction: (AgentMemoryAction) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        GlassDropdownPreference(
+            backdrop = currentGlassOverlayBackdrop(),
+            title = stringResource(R.string.memory_backend_title),
+            summary = stringResource(
+                when (state.backend) {
+                    MemoryBackend.OFF -> R.string.memory_backend_off_summary
+                    MemoryBackend.LOCAL -> R.string.memory_backend_local_summary
+                    MemoryBackend.OPENVIKING -> R.string.memory_backend_remote_summary
+                },
+            ),
+            items = listOf(
+                stringResource(R.string.memory_backend_off),
+                stringResource(R.string.memory_backend_local),
+                "OpenViking",
+            ),
+            selectedIndex = state.backend.ordinal,
+            onSelectedIndexChange = { onAction(AgentMemoryAction.SelectBackend(MemoryBackend.entries[it])) },
+        )
+        if (state.backend == MemoryBackend.OPENVIKING) {
+            ArrowPreference(
+                title = stringResource(R.string.openviking_settings_title),
+                summary = state.openVikingSummary.takeIf { it.isNotBlank() },
+                onClick = { onAction(AgentMemoryAction.OpenOpenVikingSettings) },
+            )
+        }
+        if (state.backend != MemoryBackend.LOCAL) {
+            ArrowPreference(
+                title = stringResource(
+                    if (state.managingLocalFile) R.string.memory_hide_local_file else R.string.memory_manage_local_file,
+                ),
+                summary = if (state.managingLocalFile) stringResource(R.string.memory_inactive_file_hint) else null,
+                onClick = { state.callbacks.onManageLocalFile(!state.managingLocalFile) },
+            )
         }
     }
 }
@@ -1350,6 +1402,9 @@ private fun resolveVolumeUiState(
     state: AgentMemoryUiState,
     volume: MindVolume,
 ): MindVolumeUiState {
+    if (volume == MindVolume.MEMORY && !state.localFileVisible) {
+        return MindVolumeUiState(volume = volume, maxBytes = volume.maxBytes)
+    }
     state.volumes[volume]?.let { return it }
     val fallbackContent = if (volume == state.activeVolume) state.savedContent else ""
     val fallbackDraft = if (volume == state.activeVolume) state.draft else ""

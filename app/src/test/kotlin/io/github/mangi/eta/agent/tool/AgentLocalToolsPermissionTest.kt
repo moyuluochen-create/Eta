@@ -1,26 +1,30 @@
 package io.github.mangi.eta.agent.tool
 
-import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import io.github.mangi.eta.agent.device.RootShellDeviceController
-import io.github.mangi.eta.agent.model.provider.AgentModelClient
+import io.github.mangi.eta.agent.memory.openviking.OpenVikingRunAccess
 import io.github.mangi.eta.agent.model.AgentScreenObservationContract
-import io.github.mangi.eta.agent.runtime.AgentRunController
+import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.runtime.AgentRunCancelledException
+import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.agent.runtime.GuiControlCoordinator
 import io.github.mangi.eta.core.AgentLogger
-import java.util.concurrent.atomic.AtomicBoolean
+import io.github.mangi.eta.data.model.MemoryBackend
+import io.github.mangi.eta.data.model.MemoryPolicy
+import io.github.mangi.eta.data.model.OpenVikingSettings
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -188,6 +192,31 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
+    fun openVikingRechecksMemoryAndWritePermissionsBeforeAnyExecutionOrRemoteSetup() {
+        val names = io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog.names
+        val writes = names - io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog.reads
+        for ((enabled, allowed, expected) in listOf(
+            Triple(false, true, "MEMORY_DISABLED"),
+            Triple(true, false, "OPENVIKING_UNAVAILABLE"),
+        )) {
+            tools(memoryEnabled = { enabled }, openVikingAllowed = allowed,
+                beforeToolExecution = { error("Denied remote tools must stop before the execution boundary") }).use { instance ->
+                names.forEach { name ->
+                    val result = instance.execute(AgentModelClient.ToolCall("denied-$name", name, "{}"))
+                    assertEquals(expected, JSONObject(result.content).getString("code"))
+                }
+            }
+        }
+        tools(memoryEnabled = { true }, memoryWritable = false, openVikingAllowed = true,
+            beforeToolExecution = { error("Read-only sessions must reject remote writes before execution") }).use { instance ->
+            writes.forEach { name ->
+                val result = instance.execute(AgentModelClient.ToolCall("readonly-$name", name, "{}"))
+                assertEquals("OPENVIKING_UNAVAILABLE", JSONObject(result.content).getString("code"))
+            }
+        }
+    }
+
+    @Test
     fun memoryPermissionIsRecheckedImmediatelyBeforeExecution() {
         val enabled = AtomicBoolean(true)
         val tools = tools(memoryEnabled = enabled::get)
@@ -206,7 +235,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun roleplayCannotWriteRealMemoryEvenWithAStaleToolDeclaration() {
+    fun readOnlySessionCannotWriteRealMemoryEvenWithAStaleToolDeclaration() {
         val tools = tools(memoryEnabled = { true }, memoryWritable = false)
         try {
             val result = tools.execute(AgentModelClient.ToolCall("write", "memory_write", "{}"))
@@ -458,6 +487,7 @@ class AgentLocalToolsPermissionTest {
         browserEnabled: () -> Boolean = { false },
         memoryEnabled: () -> Boolean = { false },
         memoryWritable: Boolean = true,
+        openVikingAllowed: Boolean = true,
         rootAvailable: () -> Boolean = { false },
         sensitiveReadEnabled: () -> Boolean = { false },
         screenObservationProvider: (
@@ -474,8 +504,14 @@ class AgentLocalToolsPermissionTest {
             browserRunId = "test-run",
             terminalToolsEnabled = terminalEnabled,
             browserToolsEnabled = browserEnabled,
-            memoryToolsEnabled = memoryEnabled,
+            memoryPolicy = {
+                if (!memoryEnabled()) MemoryPolicy.NONE
+                else MemoryPolicy(if (openVikingAllowed) MemoryBackend.OPENVIKING else MemoryBackend.LOCAL, mindEnabled = true)
+            },
             memoryWritable = memoryWritable,
+            openVikingAccess = if (openVikingAllowed) OpenVikingRunAccess(OpenVikingSettings(
+                enabled = true, baseUrl = "https://test.invalid", secretRevision = "test",
+            )) else null,
             rootAvailable = rootAvailable,
             deviceSensitiveReadToolsEnabled = sensitiveReadEnabled,
             screenObservationProvider = screenObservationProvider,

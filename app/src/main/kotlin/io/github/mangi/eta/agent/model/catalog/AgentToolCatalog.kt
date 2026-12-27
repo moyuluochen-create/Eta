@@ -16,10 +16,12 @@ internal object AgentToolCatalog {
         skillGitHubDiscovery: Boolean = false,
         skillGitHubInstall: Boolean = false,
         memoryTools: Boolean = false,
+        mindTools: Boolean = false,
         memoryWritable: Boolean = true,
         capabilities: AgentToolCapabilities = AgentToolCapabilities(rootAvailable = true),
         localWebSearch: Boolean = true,
         disabledTools: Set<String> = emptySet(),
+        openVikingTools: Set<String> = emptySet(),
     ): JSONArray =
         capabilities.project(JSONArray().also { tools ->
             AgentContextAppToolCatalog.appendTo(tools)
@@ -47,8 +49,13 @@ internal object AgentToolCatalog {
             )
             if (memoryTools) {
                 AgentMemoryToolCatalog.appendTo(tools, writable = memoryWritable)
-                AgentMindToolCatalog.appendTo(tools, writable = memoryWritable)
             }
+            if (mindTools) {
+                AgentMindToolCatalog.appendTo(tools, writable = memoryWritable, includeMemory = memoryTools)
+            }
+            AgentOpenVikingToolCatalog.appendTo(
+                tools, if (memoryWritable) openVikingTools else openVikingTools.intersect(AgentOpenVikingToolCatalog.reads),
+            )
             if (terminalTools) {
                 AgentFileVisionToolCatalog.appendTo(tools)
                 AgentTerminalToolCatalog.appendTo(tools)

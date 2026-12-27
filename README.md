@@ -2,6 +2,10 @@
 
 **简体中文** | [English](README_EN.md)
 
+> **v4.0.3 二开版** · [APK、签名与校验](dist/README.md) · [功能对照、OpenViking 0.6.0 与升级说明](docs/FORK_HOOKS.md)
+>
+> 以官方 `9ab14c1bd` 为基线，保留系统级 Agent、官方 Mind 和二开扩展。安装前请确认签名与现有应用兼容，并先导出备份。
+
 [![GitHub Stars](https://img.shields.io/github/stars/Mangi-11/Eta?logo=github&label=Stars&color=1677FF)](https://github.com/Mangi-11/Eta/stargazers)
 [![GitHub Releases 累计下载量](https://img.shields.io/github/downloads/Mangi-11/Eta/total?logo=github&label=Downloads&color=1677FF)](https://github.com/Mangi-11/Eta/releases)
 ![Android 14+ · ARM64](https://img.shields.io/badge/Android-14%2B%20%7C%20ARM64-3DDC84?logo=android&logoColor=white)
@@ -14,11 +18,11 @@
 
 手机预装助手握有系统入口与本机记忆库，但绑定自家模型、难以跟上前沿模型迭代，又受制于移动互联网的商业与生态边界，处处受限；第三方移动 Agent 或搬进 Linux 容器的桌面 Agent 虽能调日历等通用权限接口，却困在应用沙盒里，很难深入 Android 系统底层。**Eta** 用 Kotlin 构建了一套 **Android 原生 Harness**，独立实现 `Agent Runtime` 与 `Agent Loop`，直接调用 Android 系统服务、`AppFunctions` 与系统内置应用（闹钟、便签、日历等）原生接口，支持在任意界面长按电源键唤起、结合屏幕内容问答或发起任务，并通过 **GUI Agent** 在主屏或**后台虚拟屏**中跨应用自动执行。
 
-除此之外，手机本身就是天然的**随身 Personal Agent**。日常的通知、短信、相册与日程都沉淀在本机，Eta 把这些个人上下文连同本机长期记忆一并开放给你选择的模型；在 **ColorOS / HyperOS** 设备上还做了专门的系统级适配，支持将长按电源键改绑为唤起 Eta 或 Gemini、解锁 Google 一圈即搜，并在 ColorOS 上接入**小布记忆**与**系统数据聚合服务（DMP）**，按需检索一键闪记收藏以及系统跨应用汇总的账单、机票行程与快递外卖记录。
+除此之外，手机本身就是天然的**随身 Personal Agent**。日常的通知、短信、相册与日程都沉淀在本机，Eta 把这些个人上下文连同所选长期记忆一并提供给你配置的模型；在 **ColorOS / HyperOS** 设备上还做了专门的系统级适配，支持将长按电源键改绑为唤起 Eta 或 Gemini、解锁 Google 一圈即搜，并在 ColorOS 上接入**小布记忆**与**系统数据聚合服务（DMP）**，按需检索一键闪记收藏以及系统跨应用汇总的账单、机票行程与快递外卖记录。
 
 自备 **API Key（BYOK）** 即可使用。兼容 **Android 14+（ARM64）** 各品牌设备，基础功能免 Root；Root 与 LSPosed 按需解锁深层个人上下文与系统级增强。
 
-[下载 APK](https://github.com/Mangi-11/Eta/releases) · [界面预览](#界面预览) · [特性](#特性) · [权限分层](#权限与设备支持) · [快速开始](#快速开始) · [为什么做 Eta](docs/WHY_ETA.md)
+[二开版 APK](dist/README.md) · [官方发布](https://github.com/Mangi-11/Eta/releases) · [界面预览](#界面预览) · [特性](#特性) · [权限分层](#权限与设备支持) · [快速开始](#快速开始) · [为什么做 Eta](docs/WHY_ETA.md)
 
 ## 界面预览
 
@@ -43,15 +47,16 @@
     <td width="33%" align="center"><img src="docs/Screenshots/appfunctions.jpg" alt="AppFunctions 调用三方 API"></td>
     <td width="33%" align="center"><img src="docs/Screenshots/vibe_coding.jpg" alt="手机端 Vibe Coding"></td>
   </tr>
+</table>
+
+<table>
   <tr>
-    <th width="33%"><sub>触控 PTY 终端</sub></th>
-    <th width="33%"><sub>角色扮演与角色卡</sub></th>
-    <th width="33%"><sub>接管小布（历史演示）</sub></th>
+    <th width="50%"><sub>触控 PTY 终端</sub></th>
+    <th width="50%"><sub>接管小布（历史演示）</sub></th>
   </tr>
   <tr>
-    <td width="33%" align="center"><img src="docs/Screenshots/terminal_tui.jpg" alt="触控 PTY 终端"></td>
-    <td width="33%" align="center"><img src="docs/Screenshots/characters.jpg" alt="角色扮演与角色卡"></td>
-    <td width="33%" align="center"><img src="docs/Screenshots/chat_breeno_analysis.jpg" alt="接管小布（历史演示）"></td>
+    <td width="50%" align="center"><img src="docs/Screenshots/terminal_tui.jpg" alt="触控 PTY 终端"></td>
+    <td width="50%" align="center"><img src="docs/Screenshots/chat_breeno_analysis.jpg" alt="接管小布（历史演示）"></td>
   </tr>
 </table>
 
@@ -61,7 +66,8 @@
 
 - 按需检索通知、日程、位置、短信验证码、通话、剪贴板、录音与健康数据，支持本机相册与聊天图片的 OCR 及画面搜图。
 - ColorOS 上接入**小布记忆**与**系统数据聚合服务（DMP）**，可检索小红书、抖音、B 站的一键闪记与收藏摘要，以及底层汇总的账单收支、车票机票、快递外卖、便签与收藏地点。
-- 本地维护 `FOCUS.md`、`MEMORY.md`、`RAPPORT.md` 三份透明可编辑的记忆文档，后台自动梳理近期通知、日程与系统记忆，有新进展时主动提醒。
+- 长期记忆可选择关闭、本地 `MEMORY.md` 或 OpenViking 0.6.0。选用远端后，断网也不会让助手改读旧本地文件。
+- 心智书房（Mind）可独立开关，维护 `FOCUS.md`、提醒策略 `RAPPORT.md` 与探索简报，按授权处理多源信息、主动深研和审批。
 
 ### 系统入口、原生接口与 GUI Agent
 
@@ -81,7 +87,7 @@
 
 - 兼容 OpenAI（`Responses` / `Chat Completions`）、Anthropic、Gemini（含 Vertex AI）协议，内置 15 家服务商，支持 `models.dev` 导入、本机 Magpie 网关与 Codex / Grok 订阅登录。
 - 可从 GitHub / ZIP 安装 `Skills`；既能连接远程 `Streamable HTTP` MCP（含 OAuth 2.1），也能在本机或局域网开启 **`HTTP MCP Server`**（Token 鉴权与通知确认），把手机个人上下文与工具开放给电脑上的 Claude Code、Codex。
-- 提供可接管的内置浏览器与 6 渠道文生图 / 改图；兼容酒馆（SillyTavern）角色卡与世界书，角色会话同样可读取个人上下文并调用手机工具。
+- 提供可接管的内置浏览器与 6 渠道文生图 / 改图。
 - 客户端基于 Miuix 构建，支持原生 LaTeX 公式渲染与简、繁、英三语界面。
 
 ## 权限与设备支持
@@ -90,21 +96,23 @@
 
 | 环境 | 条件 | 可用 / 新增能力 |
 | --- | --- | --- |
-| **普通设备（免 Root）** | Android 14+（ARM64），按需授予常规权限与无障碍 | 模型对话与完整 Agent Loop、主动记忆、Skills 与双向 MCP、Subagent 与定时任务；酒馆角色、AI 生图、内置浏览器、普通终端与 PRoot Linux；日历 / 通知 / 位置 / 应用使用统计、主屏 GUI Agent、原生默认数字助理 |
+| **普通设备（免 Root）** | Android 14+（ARM64），按需授予常规权限与无障碍 | 模型对话与完整 Agent Loop、主动记忆、Skills 与双向 MCP、Subagent 与定时任务；AI 生图、内置浏览器、普通终端与 PRoot Linux；日历 / 通知 / 位置 / 应用使用统计、主屏 GUI Agent、原生默认数字助理 |
 | **Root 设备** | 授予 Root 权限（Magisk / KernelSU） | 后台受信任虚拟屏静默运行；`su -mm` chroot Linux 与 Root Shell；系统开关、应用冻结与系统内置应用接口（闹钟 / 计时器 / 便签）；短信验证码、通话、健康汇总，以及相册搜图、录音与聊天图片读取；ColorOS 系统数据聚合服务（DMP）检索与未加密小布记忆快照查询 |
 | **LSPosed + 适配 ROM** | 在 LSPosed 激活模块并勾选对应作用域后重启 | 后台虚拟屏增强；无障碍服务后台防杀保护；ColorOS / HyperOS 长按电源键唤起 Eta 或 Gemini（防默认助理重置）；解锁 Google 一圈即搜（手势条长按 / 双指识屏）；ColorOS 小布记忆加密数据库进程内直连 |
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/Mangi-11/Eta/releases) 下载安装 APK，在「模型提供商」配置 API Key（或登录 Codex / Grok 订阅）并添加模型。
+1. 按[安装说明](dist/README.md)选择 APK，在「模型提供商」配置 API Key（或登录 Codex / Grok 订阅）并添加模型。
 2. 打开「权限管理」页面按需授予系统与工具权限，并在系统中为 Eta 开启自启动与后台锁定。
 3. （可选）进入「Linux 工具环境」安装发行版与常用工具。
 4. （可选，Root / LSPosed 设备）授予 Eta Root 权限，并在 LSPosed 管理器中激活 Eta 模块、勾选对应作用域后重启手机。
 
-> **隐私提示**：任务所需的上下文、图片与工具结果会发送至你配置的模型服务；对话记录与工具上下文仅保存在本机应用私有数据库中，可随时导出对话或整库备份迁移。
+> **隐私提示**　模型服务会收到任务需要的上下文、图片和工具结果。选择 OpenViking 后，召回查询和启用采集的合规对话会另发给你配置的 HTTPS 服务，可使用移动网络。手动附件图片需单独开启。备份包括本地记忆，不包含 OpenViking 连接、密钥或同步队列。
 
 ## 更多文档
 
+- [二开集成与记忆设置](docs/FORK_HOOKS.md)
+- [远程设备连接](docs/REMOTE_DEVICES.md)
 - [为什么做 Eta](docs/WHY_ETA.md)：项目初衷、手机 AI 生态观察与 Agentic OS 展望
 - [终端原生组件](docs/TERMINAL_NATIVE.md)：PTY 与 PRoot 原生组件构建方式
 - [第三方声明](docs/THIRD_PARTY_NOTICES.md)：第三方组件、字体、图标与开源许可证

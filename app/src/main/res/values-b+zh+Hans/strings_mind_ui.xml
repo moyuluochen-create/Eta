@@ -44,7 +44,7 @@
     <string name="mind_brief_exported_hint">已导出至 workspace/briefs/%1$s.md</string>
     <string name="mind_brief_export_failed">导出到工作区失败</string>
     <string name="mind_brief_delete_title">删除探索笔记</string>
-    <string name="mind_brief_delete_summary">确认删除「%1$s」并停止后续跟进吗？</string>
+    <string name="mind_brief_delete_summary">只删除简报「%1$s」？其他简报、记忆和关注事项会保留。</string>
 
     <!-- 顶栏与手动整理 -->
     <string name="mind_action_pulse_now">立即整理</string>
@@ -63,11 +63,11 @@
     <string name="mind_section_seeds">待办想法</string>
     <string name="mind_section_core_memory">核心记忆</string>
     <string name="mind_section_boundaries">打扰时机</string>
-    <string name="mind_section_style">回复风格</string>
-    <string name="mind_section_calibration">偏好记录</string>
+    <string name="mind_section_style">提醒方式</string>
+    <string name="mind_section_calibration">提醒反馈</string>
     <string name="mind_focus_intro">记录正在跟进的事项、近期动态和待办想法，可随时修改或删除。</string>
     <string name="mind_memory_intro">对话时会自动参考的核心个人信息与长期偏好（单次最多带入 %1$s 字）。</string>
-    <string name="mind_rapport_intro">约定 Eta 什么时候主动提醒你，以及你偏好的汇报方式。</string>
+    <string name="mind_rapport_intro">设置何时提醒、提醒频率和呈现方式。</string>
     <string name="mind_memory_empty_title">暂无长期记忆</string>
     <string name="mind_memory_empty_hint">在对话中告诉 Eta 需要记住的信息，或点击此处直接编写。</string>
     <string name="mind_section_briefs_title">探索笔记</string>
@@ -87,7 +87,7 @@
     <string name="mind_item_forget_summary">删除后将同步清理相关提醒，且 30 天内不再从历史对话中重复提取。</string>
     <string name="mind_item_forgotten_notice">已删除</string>
     <string name="mind_raw_placeholder_focus"># 主动跟进&#10;&#10;## 正在跟进&#10;- 示例：周五前跟进报销审批&#10;&#10;## 近期动态&#10;&#10;## 待办想法</string>
-    <string name="mind_raw_placeholder_rapport"># 提醒偏好&#10;&#10;## 打扰时机&#10;- 有新进展或时间冲突时再主动提醒&#10;&#10;## 回复风格&#10;&#10;## 偏好记录</string>
+    <string name="mind_raw_placeholder_rapport"># 提醒偏好&#10;&#10;## 打扰时机&#10;- 有新进展或时间冲突时再主动提醒&#10;&#10;## 提醒方式&#10;&#10;## 提醒反馈</string>
 
     <!-- 源码编辑与并发冲突保护 -->
     <string name="mind_clear_volume_title">清空「%1$s」</string>
@@ -117,12 +117,10 @@
 
     <!-- 感知与通知设置面板 -->
     <string name="mind_scope_sheet_title">感知与通知设置</string>
-    <string name="mind_scope_master_title">后台主动关注</string>
-    <string name="mind_scope_master_summary">在对话结束后和空闲时段自动整理待办与近期动态，有新发现时放在首页与侧栏。</string>
-    <string name="mind_scope_memory_title">对话中带入长期记忆</string>
-    <string name="mind_scope_memory_summary">在对话时自动参考 MEMORY.md 中的个人信息与长期偏好。</string>
+    <string name="mind_scope_master_title">主动心智</string>
+    <string name="mind_scope_master_summary">在对话和后台巡航中使用关注事项、提醒策略与探索笔记。长期记忆由所选后端管理。</string>
     <string name="mind_scope_multisource_title">结合本机通知与日程</string>
-    <string name="mind_scope_multisource_summary">在本机离线结合近期通知、日历和便签，辅助识别时间变动或未处理事项。</string>
+    <string name="mind_scope_multisource_summary">把近期通知、日历及受支持的本机记录摘要发送给所选模型，识别变动或未处理事项。</string>
     <string name="mind_scope_notifications_title">重要进展发送系统通知</string>
     <string name="mind_scope_notifications_summary">仅在遇到时间冲突或重要新进展时发送系统通知；一般发现只放在首页不打扰。</string>
     <string name="mind_scope_excluded_title">忽略的应用包名</string>
@@ -180,4 +178,22 @@
     <string name="trace_mind_brief_saved">已保存探索笔记</string>
     <string name="trace_mind_deleted_count">已删除 %1$d 条相关记录</string>
     <string name="trace_mind_deleted_done">已删除相关记录</string>
+    <string name="memory_backend_title">长期记忆</string>
+    <string name="memory_backend_off">关闭</string>
+    <string name="memory_backend_local">本地文件</string>
+    <string name="memory_backend_off_summary">助手不使用长期记忆。仍可在这里手动管理 MEMORY.md。</string>
+    <string name="memory_backend_local_summary">使用 MEMORY.md 记录事实和偏好。开启心智书房后可自动整理。</string>
+    <string name="memory_backend_remote_summary">只使用 OpenViking。即使服务不可用，助手也不会读写本地 MEMORY.md。</string>
+    <string name="tool_mind_read">查阅心智书房</string>
+    <string name="tool_mind_read_description">读取可用的关注事项、提醒策略和探索笔记。</string>
+    <string name="tool_mind_update">更新心智书房</string>
+    <string name="tool_mind_update_description">维护关注和提醒策略。本地记忆访问遵循已选后端。</string>
+    <string name="tool_mind_write_brief">撰写简报</string>
+    <string name="tool_mind_write_brief_description">保存探索笔记和资料来源。</string>
+    <string name="tool_mind_forget">遗忘主题</string>
+    <string name="tool_mind_forget_description">清理匹配条目和关联简报，抑制重复提炼。</string>
+    <string name="memory_access_changed">记忆权限已变更。请重新发送消息以使用当前设置。</string>
+    <string name="memory_manage_local_file">手动管理 MEMORY.md</string>
+    <string name="memory_hide_local_file">收起 MEMORY.md</string>
+    <string name="memory_inactive_file_hint">助手不会访问此文件。在此编辑不会启用本地记忆。</string>
 </resources>

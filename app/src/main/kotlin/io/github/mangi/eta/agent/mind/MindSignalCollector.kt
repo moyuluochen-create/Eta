@@ -137,7 +137,7 @@ internal object MindSignalCollector {
         var signalIndex = 1
         fun nextSignalId(prefix: String): String = "${prefix}_${signalIndex++}"
 
-        // 1. 非角色扮演主会话增量提炼（T1_USER_UTTERANCE）
+        // 1. 主会话增量提炼（T1_USER_UTTERANCE）
         val activeConvIds = runCatching { activeConversationIdsProvider(appContext) }
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(emptySet())
@@ -223,7 +223,6 @@ internal object MindSignalCollector {
             parseJsonStringSet(meta.appliedRuntimeRunIdsJson, appliedRunIdsSink)
 
             if (inspected >= MAX_CONVERSATIONS_PER_PASS) continue
-            if (meta.roleplayJson.isNotBlank()) continue
             if (meta.id in activeConvIds) continue
 
             val wmKey = MindIngestWatermarkEntity.conversationKey(meta.id)
@@ -696,6 +695,19 @@ internal object MindSignalCollector {
         )
     }
 
+    /** ColorOsMemoryDatabaseQuery returns database column names, not generic title/content pairs. */
+    internal fun colorOsMemorySummary(item: JSONObject): String {
+        fun field(vararg keys: String) = keys.firstNotNullOfOrNull { key ->
+            (item.opt(key) as? String)?.replace(WHITESPACE_REGEX, " ")?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        val text = listOfNotNull(
+            field("scene_name", "title"),
+            field("data_abstract", "data_text_cleanup", "data_text", "summary", "content"),
+            field("notes"),
+        ).distinct().joinToString("：")
+        return if (isOtpNotification(text)) "" else text.take(160)
+    }
+
     private suspend fun collectColorOsMemorySignalsIfEligible(
         appContext: Context,
         db: EtaDatabase,
@@ -729,11 +741,7 @@ internal object MindSignalCollector {
         val lines = mutableListOf<String>()
         for (index in 0 until items.length().coerceAtMost(5)) {
             val item = items.optJSONObject(index) ?: continue
-            val title = item.optString("title").replace(WHITESPACE_REGEX, " ").trim()
-            val summary = item.optString("summary", item.optString("content"))
-                .replace(WHITESPACE_REGEX, " ")
-                .trim()
-            val text = listOf(title, summary).filter { it.isNotEmpty() }.joinToString("：").take(160)
+            val text = colorOsMemorySummary(item)
             if (text.isNotEmpty() && !isSuppressedBySet(activeTombstones, text, WATERMARK_COLOROS_MEMORY)) {
                 lines += text
             }

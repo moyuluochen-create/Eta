@@ -20,8 +20,9 @@ import io.github.mangi.eta.data.db.MindSuppressionTombstoneEntity
 import io.github.mangi.eta.data.mind.MindTrustLevel
 import io.github.mangi.eta.data.mind.MindVaultRepository
 import io.github.mangi.eta.data.mind.MindVolume
+import io.github.mangi.eta.data.model.MemoryBackend
+import io.github.mangi.eta.data.model.MemoryPolicy
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
-import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -35,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -356,10 +358,10 @@ class MindSignalAndPlannerGateTest {
     }
 
     @Test
-    fun mindToolsExecutorSupportsStructuredCrudAndEnforcesRoleplayReadOnlyGuard() {
+    fun mindToolsExecutorSupportsStructuredCrudAndEnforcesReadOnlyGuard() {
         val normalExecutor = MindToolsExecutor(
             context = context,
-            memoryToolsEnabled = { true },
+            policy = { MemoryPolicy(MemoryBackend.LOCAL, mindEnabled = true) },
             writable = true,
         )
 
@@ -397,15 +399,14 @@ class MindSignalAndPlannerGateTest {
         assertTrue(briefRes.getBoolean("ok"))
         assertEquals("shanghai-train", briefRes.getString("slug"))
 
-        // 角色扮演会话硬拦截写与遗忘操作，仅放行只读 mind_read
-        val roleplayExecutor = MindToolsExecutor(
+        val readOnlyExecutor = MindToolsExecutor(
             context = context,
-            memoryToolsEnabled = { true },
+            policy = { MemoryPolicy(MemoryBackend.LOCAL, mindEnabled = true) },
             writable = false,
         )
         assertTrue(
             JSONObject(
-                roleplayExecutor.execute(AgentMindToolCatalog.READ, JSONObject().put("volume", "focus")),
+                readOnlyExecutor.execute(AgentMindToolCatalog.READ, JSONObject().put("volume", "focus")),
             ).getBoolean("ok"),
         )
         for (writeTool in listOf(
@@ -413,7 +414,7 @@ class MindSignalAndPlannerGateTest {
             AgentMindToolCatalog.WRITE_BRIEF,
             AgentMindToolCatalog.FORGET,
         )) {
-            val denied = JSONObject(roleplayExecutor.execute(writeTool, JSONObject().put("query", "上海高铁")))
+            val denied = JSONObject(readOnlyExecutor.execute(writeTool, JSONObject().put("query", "上海高铁")))
             assertFalse(denied.getBoolean("ok"))
             assertEquals("REAL_MEMORY_READ_ONLY", denied.getString("code"))
         }
@@ -435,6 +436,91 @@ class MindSignalAndPlannerGateTest {
         assertFalse(
             MindVaultRepository.snapshot(context, MindVolume.FOCUS).content.contains("核实周五上海高铁余票"),
         )
+    }
+
+    @Test
+    fun orientationOnlyProposesLocalMemoryInLocalModeAndRetriesDaytimeCandidates() = runBlocking {
+        val settings = io.github.mangi.eta.data.datastore.SettingsDataStore
+        settings.init(context)
+        val originalBackend = settings.settings().memoryBackend
+        val originalMind = settings.mindSettings()
+        val originalFile = AgentMemoryRepository.snapshot().content
+        val sentinel = "# 核心记忆\n- 私有资料不出现在远端模式"
+        val dao = EtaDatabase.get(context).mindDao()
+        val collected = MindSignalCollector.CollectedMindSignals(
+            signals = listOf(
+                MindSignalCollector.MindSignalItem(
+                    id = "conv_1",
+                    sourceKind = MindIngestWatermarkEntity.KIND_CONVERSATION,
+                    sourceRef = "conversation:deferred",
+                    trustLevel = MindTrustLevel.T1_USER_UTTERANCE,
+                    timestampMs = 1L,
+                    summary = "用户：请记住我喜欢深烘咖啡",
+                ),
+            ),
+            pendingWatermarks = listOf("deferred", "ready").map { id ->
+                MindIngestWatermarkEntity("conv:$id", MindIngestWatermarkEntity.KIND_CONVERSATION, id, updatedAt = 1L)
+            },
+            collectedAtMs = 1L,
+        )
+        var calls = 0
+        var prompt = ""
+        suspend fun runPlan(manual: Boolean, onResolve: suspend () -> Unit = {}) = MindOrientPlanner.runOrientation(
+            context, collected, manualTrigger = manual, hasActiveConversationRuns = !manual,
+            configResolver = {
+                onResolve()
+                AgentModelClient.ModelConfig(baseUrl = "https://example.invalid", apiKey = "fixture", model = "fake", systemPrompt = "")
+            },
+            providerResolver = {
+                object : AgentProviderClient {
+                    override val id = "fake"
+                    override val capabilities = ProviderCapabilities(EndpointKind.CHAT_COMPLETIONS)
+                    override fun complete(
+                        request: ProviderRequest,
+                        runController: AgentRunController,
+                        onEvent: (ProviderEvent) -> Unit,
+                    ): ProviderResponse {
+                        calls++
+                        prompt = request.messages.joinToString()
+                        return ProviderResponse(AgentMessage.Assistant(blocks = listOf(AgentAssistantBlock.Text(
+                            """{"memory_proposals":[{"section":"核心记忆","content":"喜欢深烘咖啡","subject":"SELF","explicit_user_remember":true,"source_signal_ids":["conv_1"]}]}""",
+                        ))))
+                    }
+                }
+            },
+        )
+        try {
+            AgentMemoryRepository.replaceAll(sentinel)
+            settings.setMemoryBackend(MemoryBackend.LOCAL)
+            settings.setMindEnabled(false)
+            runPlan(true)
+            assertEquals(0, calls)
+            settings.setMindEnabled(true)
+            runPlan(true) { settings.setMemoryBackend(MemoryBackend.OPENVIKING) }
+            assertEquals(0, calls)
+            assertNull(dao.getWatermark("conv:deferred"))
+            assertNull(dao.getWatermark("conv:ready"))
+            settings.setMemoryBackend(MemoryBackend.LOCAL)
+            assertEquals(0, runPlan(false).memoryUpdatedCount)
+            assertTrue("memory_proposals" in prompt && "私有资料" in prompt)
+            assertNull(dao.getWatermark("conv:deferred"))
+            assertEquals("ready", dao.getWatermark("conv:ready")?.conversationId)
+            assertEquals(1, runPlan(true).memoryUpdatedCount)
+            assertTrue("喜欢深烘咖啡" in AgentMemoryRepository.snapshot().content)
+            assertEquals("deferred", dao.getWatermark("conv:deferred")?.conversationId)
+            AgentMemoryRepository.replaceAll(sentinel)
+            for (backend in listOf(MemoryBackend.OFF, MemoryBackend.OPENVIKING)) {
+                settings.setMemoryBackend(backend)
+                assertEquals(0, runPlan(true).memoryUpdatedCount)
+                assertFalse("memory_proposals" in prompt || "MEMORY.md" in prompt || "私有资料" in prompt)
+                assertEquals(sentinel, AgentMemoryRepository.snapshot().content)
+            }
+            assertEquals(4, calls)
+        } finally {
+            AgentMemoryRepository.replaceAll(originalFile)
+            settings.setMemoryBackend(originalBackend)
+            settings.setMindSettings(originalMind)
+        }
     }
 
     @Test

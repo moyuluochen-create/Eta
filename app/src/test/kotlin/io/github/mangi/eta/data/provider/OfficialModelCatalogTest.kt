@@ -10,6 +10,19 @@ import org.junit.Test
 
 class OfficialModelCatalogTest {
     @Test
+    fun deepSeekModelsKeepTheUpstreamDefaultsOnFreshInstall() {
+        val deepSeek = OfficialModelCatalog.modelsForProvider(
+            checkNotNull(BuiltinProviders.providerById(BuiltinProviders.DEEPSEEK_ID)),
+        ).associateBy { it.id }
+        val bailian = OfficialModelCatalog.modelsForProvider(
+            checkNotNull(BuiltinProviders.providerById(BuiltinProviders.BAILIAN_ID)),
+        ).associateBy { it.id }
+        assertEquals(1_048_576, deepSeek.getValue("builtin-deepseek-flash").contextWindow)
+        assertEquals(1_048_576, deepSeek.getValue("builtin-deepseek-v4-pro").contextWindow)
+        assertEquals(1_000_000, bailian.getValue("builtin-bailian-deepseek-v4-1-flash").contextWindow)
+    }
+
+    @Test
     fun catalogWindowAppliesByDefaultAndYieldsToUserOverride() {
         val model = OfficialModelCatalog.modelsForProvider(BuiltinProviders.providerById(BuiltinProviders.DEEPSEEK_ID)!!).first()
         assertTrue(model.contextWindow!! > 0)

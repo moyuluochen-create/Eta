@@ -7,7 +7,6 @@ import org.json.JSONObject
  * 透明个人心智书房（`FOCUS.md` / `RAPPORT.md` / `MEMORY.md` / `briefs/`）的模型工具 Schema。
  *
  * - 常规会话暴露完整 4 个工具（`mind_read`、`mind_update`、`mind_write_brief`、`mind_forget`）；
- * - 角色扮演会话（`writable = false`）仅暴露只读 `mind_read`，防止虚构剧情污染现实心智卷宗与研究简报。
  */
 internal object AgentMindToolCatalog {
     const val READ = "mind_read"
@@ -18,20 +17,21 @@ internal object AgentMindToolCatalog {
     val names: Set<String> = setOf(READ, UPDATE, WRITE_BRIEF, FORGET)
     val writeNames: Set<String> = setOf(UPDATE, WRITE_BRIEF, FORGET)
 
-    fun appendTo(tools: JSONArray, writable: Boolean = true) {
-        tools.put(readSchema())
+    fun appendTo(tools: JSONArray, writable: Boolean = true, includeMemory: Boolean = false) {
+        tools.put(readSchema(includeMemory))
         if (!writable) return
-        tools.put(updateSchema())
+        tools.put(updateSchema(includeMemory))
         tools.put(writeBriefSchema())
-        tools.put(forgetSchema())
+        tools.put(forgetSchema(includeMemory))
     }
 
-    private fun readSchema(): JSONObject =
+    private fun readSchema(includeMemory: Boolean): JSONObject =
         AgentToolSchema.function(
             name = READ,
             description = "读取主动智能与记忆文档及探索笔记。volume 支持 focus（FOCUS.md：正在跟进、近期动态、待办想法）、" +
-                "rapport（RAPPORT.md：打扰时机、回复风格、偏好记录）、memory（MEMORY.md：长期记忆）、" +
-                "briefs（探索笔记目录或按 slug 读取单篇全文）与 all（三份概览）。" +
+                "rapport（RAPPORT.md：仅管理提醒时机、频率和提醒方式）、" +
+                (if (includeMemory) "memory（本地 MEMORY.md：长期记忆）、" else "") +
+                "briefs（探索笔记目录或按 slug 读取单篇全文）与 all（可用卷宗概览）。" +
                 "面对开放话题、模糊近况或延续近期事项时可先读取 focus 或 briefs 了解上下文。",
             parameters = JSONObject()
                 .put("type", "object")
@@ -42,7 +42,7 @@ internal object AgentMindToolCatalog {
                             "volume",
                             JSONObject()
                                 .put("type", "string")
-                                .put("enum", JSONArray(listOf("focus", "rapport", "memory", "briefs", "all")))
+                                .put("enum", JSONArray(listOfNotNull("focus", "rapport", "memory".takeIf { includeMemory }, "briefs", "all")))
                                 .put("description", "目标卷宗，默认 focus；传 briefs 且不带 slug 时返回简报列表，带 slug 时读取对应简报全文。"),
                         )
                         .put(
@@ -70,11 +70,12 @@ internal object AgentMindToolCatalog {
                 ),
         )
 
-    private fun updateSchema(): JSONObject =
+    private fun updateSchema(includeMemory: Boolean): JSONObject =
         AgentToolSchema.function(
             name = UPDATE,
-            description = "结构化更新记忆与关注中的 FOCUS.md（正在跟进 / 近期动态 / 待办想法）、RAPPORT.md（打扰时机 / 回复风格 / 偏好记录）或 MEMORY.md 章节条目。" +
-                "当用户明确表示“帮我留意某事”“这事不用再盯了”“以后汇报更精炼/附源码依据”或事项状态演进时调用；禁止保存密码、密钥或一次性验证码。",
+            description = "结构化更新 FOCUS.md（正在跟进、近期动态、待办想法）、RAPPORT.md（仅提醒策略）" +
+                (if (includeMemory) "或本地 MEMORY.md（长期记忆）" else "") +
+                "。用户明确要求留意、停止跟进或调整提醒时调用。不得把画像、长期事实和通用偏好写入关注或提醒策略。禁止保存凭据。",
             parameters = JSONObject()
                 .put("type", "object")
                 .put(
@@ -84,8 +85,8 @@ internal object AgentMindToolCatalog {
                             "volume",
                             JSONObject()
                                 .put("type", "string")
-                                .put("enum", JSONArray(listOf("focus", "rapport", "memory")))
-                                .put("description", "要更新的目标卷宗：focus、rapport 或 memory。"),
+                                .put("enum", JSONArray(listOfNotNull("focus", "rapport", "memory".takeIf { includeMemory })))
+                                .put("description", "要更新的可用卷宗。"),
                         )
                         .put(
                             "action",
@@ -99,7 +100,7 @@ internal object AgentMindToolCatalog {
                             JSONObject()
                                 .put("type", "string")
                                 .put("maxLength", 80)
-                                .put("description", "二级章节标题（如 FOCUS.md 的 '正在跟进'、'近期动态'、'待办想法'，或 RAPPORT.md 的 '打扰时机'、'回复风格'）。"),
+                                .put("description", "二级章节标题（如 FOCUS.md 的 '正在跟进'、'近期动态'、'待办想法'，或 RAPPORT.md 的 '打扰时机'）。"),
                         )
                         .put(
                             "content",
@@ -188,10 +189,11 @@ internal object AgentMindToolCatalog {
                 .put("required", JSONArray(listOf("slug", "title", "content"))),
         )
 
-    private fun forgetSchema(): JSONObject =
+    private fun forgetSchema(includeMemory: Boolean): JSONObject =
         AgentToolSchema.function(
             name = FORGET,
-            description = "级联彻底遗忘指定主题或事实：单次同步清除 MEMORY.md 与 FOCUS.md 匹配条目、删除关联研究简报、关闭未读主动来信，并写入 30 天无明文 SHA-256 静默抑制墓碑防止后台重新提炼。",
+            description = "按明确请求遗忘指定主题，清理 FOCUS.md、关联探索笔记与提醒，30 天内抑制重复提炼。" +
+                if (includeMemory) "同时清理本地 MEMORY.md 的匹配条目。" else "不删除长期记忆。",
             parameters = JSONObject()
                 .put("type", "object")
                 .put(

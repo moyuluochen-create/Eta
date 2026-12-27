@@ -156,6 +156,8 @@ class ProactiveActionGateTest {
             "launch_app" to """{"package_name":"com.example"}""",
             "tap_element" to """{"index":0,"observation_id":"o1"}""",
             "skills_install_from_github" to """{"repo":"a/b"}""",
+            "memory_get" to """{}""",
+            "mind_read" to """{"volume":"MEMORY.md"}""",
             "memory_write" to """{"mode":"append","revision":"${"a".repeat(64)}","content":"x"}""",
             "mind_update" to """{"volume":"focus","action":"add","content":"x"}""",
             "mind_forget" to """{"query":"x"}""",
@@ -187,7 +189,7 @@ class ProactiveActionGateTest {
             deviceSensitiveActionTools = true,
             skillGitHubDiscovery = true,
             skillGitHubInstall = true,
-            memoryTools = true,
+            memoryTools = true, mindTools = true,
             capabilities = AgentToolCapabilities(rootAvailable = true, lsposedAvailable = true),
         )
         val filtered = gate.filterTools(fullCatalog)
@@ -198,6 +200,7 @@ class ProactiveActionGateTest {
         assertFalse("read_credentials" in filteredNames)
         assertFalse("observe_screen" in filteredNames)
         assertFalse("device_control" in filteredNames)
+        assertFalse("memory_get" in filteredNames)
         assertFalse("mind_update" in filteredNames)
         assertTrue("mind_read" in filteredNames)
         assertTrue("mind_write_brief" in filteredNames)

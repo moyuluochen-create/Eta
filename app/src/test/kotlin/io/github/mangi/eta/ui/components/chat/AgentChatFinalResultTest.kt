@@ -8,6 +8,7 @@ import io.github.mangi.eta.ui.model.SystemNoticeMessageUi
 import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
+import io.github.mangi.eta.ui.model.UserMessageOrigin
 import io.github.mangi.eta.ui.model.UserMessageUi
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -147,16 +148,17 @@ class AgentChatFinalResultTest {
     }
 
     @Test
-    fun compactionAndRoleplayRewriteNoticesDoNotStealFinalResultActions() {
+    fun compactionAndRecoveredRetriesKeepResultActionsUntilAnActualFailure() {
         val messages = listOf(
             UserMessageUi(id = "user-1", content = "你好"),
             AgentMessageUi(id = "agent-1", content = "正常回答"),
             SystemNoticeMessageUi(id = "compaction-1", code = SystemNoticeCode.ContextCompaction),
             SystemNoticeMessageUi(id = "retry-1", code = SystemNoticeCode.ModelRetry, retryInfo = ModelRetryInfoUi(1, 8, 2_000, recovered = true)),
-            SystemNoticeMessageUi(id = "rewrite-result-run1", code = SystemNoticeCode.RuntimeFailed, detail = "改写失败"),
         )
 
         assertEquals(setOf("agent-1"), resolveFinalResultMessageIds(messages, isStreaming = false))
+        val failure = SystemNoticeMessageUi(id = "result-run1", code = SystemNoticeCode.RuntimeFailed, detail = "执行失败")
+        assertEquals(setOf("result-run1"), resolveFinalResultMessageIds(messages + failure, isStreaming = false))
     }
 
     @Test
@@ -195,6 +197,25 @@ class AgentChatFinalResultTest {
 
         assertEquals(3, entries.size)
         assertEquals(AgentTimelineEntry.Message(retry), entries[1])
+    }
+
+    @Test
+    fun backgroundJobContinuesTheHumanTurnForFinalResultActions() {
+        val messages = listOf(
+            UserMessageUi(id = "user", content = "Run a command"),
+            AgentMessageUi(id = "initial-answer", content = "The command is running."),
+            UserMessageUi(
+                id = "wakeup",
+                content = "Background command job_3a20f04c completed\nExit code: 0",
+                origin = UserMessageOrigin.BackgroundJob,
+            ),
+            toolActivity("tool"),
+        )
+        assertEquals(setOf("initial-answer"), resolveFinalResultMessageIds(messages))
+        assertEquals(emptySet<String>(), resolveFinalResultMessageIds(messages, isStreaming = true))
+
+        val completed = messages + AgentMessageUi(id = "wakeup-answer", content = "The command finished.")
+        assertEquals(setOf("wakeup-answer"), resolveFinalResultMessageIds(completed))
     }
 
     private fun toolActivity(id: String): AgentChatMessageUi = ToolActivityMessageUi(

@@ -44,7 +44,7 @@
     <string name="mind_brief_exported_hint">Exported to workspace/briefs/%1$s.md</string>
     <string name="mind_brief_export_failed">Failed to export note to workspace</string>
     <string name="mind_brief_delete_title">Delete Note</string>
-    <string name="mind_brief_delete_summary">Delete \"%1$s\" and stop following up on it?</string>
+    <string name="mind_brief_delete_summary">Delete just the brief “%1$s”? Other notes, memory and topics will be kept.</string>
 
     <!-- Top Bar & Refresh -->
     <string name="mind_action_pulse_now">Organize Now</string>
@@ -63,11 +63,11 @@
     <string name="mind_section_seeds">Ideas for Later</string>
     <string name="mind_section_core_memory">Core Memory</string>
     <string name="mind_section_boundaries">When to Reach Out</string>
-    <string name="mind_section_style">Response Style</string>
-    <string name="mind_section_calibration">Preference Log</string>
+    <string name="mind_section_style">Reminder format</string>
+    <string name="mind_section_calibration">Reminder feedback</string>
     <string name="mind_focus_intro">Items being tracked, recent updates, and ideas for later.</string>
     <string name="mind_memory_intro">Personal facts and long-term preferences referenced in chats (up to %1$s chars).</string>
-    <string name="mind_rapport_intro">When Eta should reach out and how updates are presented.</string>
+    <string name="mind_rapport_intro">When to send reminders and how to present them.</string>
     <string name="mind_memory_empty_title">No Long-Term Memory Yet</string>
     <string name="mind_memory_empty_hint">Ask Eta to remember something in chat, or tap here to write directly.</string>
     <string name="mind_section_briefs_title">Exploration Notes</string>
@@ -87,7 +87,7 @@
     <string name="mind_item_forget_summary">This also clears related reminders and avoids re-extracting it from past chats for 30 days.</string>
     <string name="mind_item_forgotten_notice">Deleted</string>
     <string name="mind_raw_placeholder_focus"># 主动跟进&#10;&#10;## 正在跟进&#10;- Example: Follow up on expense approval by Friday&#10;&#10;## 近期动态&#10;&#10;## 待办想法</string>
-    <string name="mind_raw_placeholder_rapport"># 提醒偏好&#10;&#10;## 打扰时机&#10;- Reach out only for meaningful updates or schedule conflicts&#10;&#10;## 回复风格&#10;&#10;## 偏好记录</string>
+    <string name="mind_raw_placeholder_rapport"># 提醒偏好&#10;&#10;## 打扰时机&#10;- Reach out only for meaningful updates or schedule conflicts&#10;&#10;## Reminder format&#10;&#10;## Reminder feedback</string>
 
     <!-- Raw Markdown & CAS Conflict -->
     <string name="mind_clear_volume_title">Clear %1$s</string>
@@ -117,12 +117,10 @@
 
     <!-- Context & Notification Settings Sheet -->
     <string name="mind_scope_sheet_title">Context &amp; Notifications</string>
-    <string name="mind_scope_master_title">Background Focus</string>
-    <string name="mind_scope_master_summary">Organize follow-ups and recent updates automatically and place useful findings on Home and the sidebar.</string>
-    <string name="mind_scope_memory_title">Include Long-Term Memory in Chats</string>
-    <string name="mind_scope_memory_summary">Automatically reference personal facts and preferences from MEMORY.md during chats.</string>
+    <string name="mind_scope_master_title">Mind</string>
+    <string name="mind_scope_master_summary">Use focus notes, reminder rules and briefs in chat and during background research. Local long-term memory follows your backend selection.</string>
     <string name="mind_scope_multisource_title">Use Notifications &amp; Calendar</string>
-    <string name="mind_scope_multisource_summary">Combine recent notifications, calendar, and notes on-device to spot schedule changes or unfinished tasks.</string>
+    <string name="mind_scope_multisource_summary">Send relevant summaries of recent notifications, calendar events and supported device records to the selected model to check for changes or unfinished tasks.</string>
     <string name="mind_scope_notifications_title">System Notifications for Important Updates</string>
     <string name="mind_scope_notifications_summary">Only send a system notification for urgent conflicts or key updates; keep regular findings quietly on Home.</string>
     <string name="mind_scope_excluded_title">Ignored App Packages</string>
@@ -180,4 +178,22 @@
     <string name="trace_mind_brief_saved">Saved exploration note</string>
     <string name="trace_mind_deleted_count">Deleted %1$d related entries</string>
     <string name="trace_mind_deleted_done">Deleted related entries</string>
+    <string name="memory_backend_title">Long-term memory</string>
+    <string name="memory_backend_off">Off</string>
+    <string name="memory_backend_local">Local file</string>
+    <string name="memory_backend_off_summary">The agent cannot use long-term memory. You can still edit MEMORY.md here.</string>
+    <string name="memory_backend_local_summary">Use MEMORY.md for facts and preferences. Mind can organize it when enabled.</string>
+    <string name="memory_backend_remote_summary">Use OpenViking exclusively. MEMORY.md stays private even if the server is offline.</string>
+    <string name="tool_mind_read">Read Mind</string>
+    <string name="tool_mind_read_description">Read available focus notes, reminder rules and briefs.</string>
+    <string name="tool_mind_update">Update Mind</string>
+    <string name="tool_mind_update_description">Manage topics and reminder rules. Access to local memory follows the selected backend.</string>
+    <string name="tool_mind_write_brief">Write brief</string>
+    <string name="tool_mind_write_brief_description">Save research notes and sources.</string>
+    <string name="tool_mind_forget">Forget topic</string>
+    <string name="tool_mind_forget_description">Remove matching entries and related briefs, then suppress repeated suggestions.</string>
+    <string name="memory_access_changed">Memory permissions changed. Send your message again to use the current settings.</string>
+    <string name="memory_manage_local_file">Manage MEMORY.md manually</string>
+    <string name="memory_hide_local_file">Hide MEMORY.md</string>
+    <string name="memory_inactive_file_hint">The assistant cannot access this file. Editing it does not enable local memory.</string>
 </resources>

@@ -1,5 +1,14 @@
 package io.github.mangi.eta.agent.tool
 
+import io.github.mangi.eta.data.model.ToolRecipeConstants
+import io.github.mangi.eta.data.model.ToolRecipeStep
+import io.github.mangi.eta.data.repository.AgentToolRecipeRepository
+import io.github.mangi.eta.data.model.MemoryPolicy
+import io.github.mangi.eta.agent.model.catalog.AgentOpenVikingToolCatalog
+import io.github.mangi.eta.agent.memory.PrivateMemoryFiles
+import io.github.mangi.eta.agent.memory.openviking.OpenVikingExplicitStore
+import io.github.mangi.eta.agent.memory.openviking.OpenVikingRunAccess
+import io.github.mangi.eta.agent.memory.openviking.OpenVikingTools
 import android.content.Context
 import android.view.Display
 import io.github.mangi.eta.EtaApp
@@ -13,6 +22,7 @@ import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.device.RootShellDeviceController
 import io.github.mangi.eta.agent.media.ModelImageBudget
 import io.github.mangi.eta.agent.mind.MindToolsExecutor
+import io.github.mangi.eta.agent.model.catalog.AgentRecipeToolCatalog
 import io.github.mangi.eta.agent.model.AgentScreenObservationContract
 import io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog
 import io.github.mangi.eta.agent.model.catalog.AgentMindToolCatalog
@@ -28,6 +38,7 @@ import io.github.mangi.eta.agent.skill.SkillIndexService
 import io.github.mangi.eta.agent.skill.SkillLoader
 import io.github.mangi.eta.agent.skill.SkillPackageInstaller
 import io.github.mangi.eta.agent.skill.SkillResourceReader
+import io.github.mangi.eta.agent.terminal.JobOrigin
 import io.github.mangi.eta.agent.terminal.DetachedTaskSupervisor
 import io.github.mangi.eta.agent.terminal.RootShellTerminalController
 import io.github.mangi.eta.agent.terminal.TerminalExecutionContext
@@ -76,10 +87,12 @@ internal class AgentLocalTools(
         Prefs.isEnabled(Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS)
     },
     private val supportsImageInput: () -> Boolean = { true },
-    private val memoryToolsEnabled: () -> Boolean = {
-        runBlocking { AgentMemoryRepository.isEnabled() }
-    },
+    private val memoryPolicy: () -> MemoryPolicy = { MemoryPolicy.NONE },
     private val memoryWritable: Boolean = true,
+    private val recipeGroupsDeferred: Boolean = false,
+    private val recipeToolsEnabled: () -> Boolean = { Prefs.isEnabled(Prefs.Keys.AGENT_SELF_AUTHOR_TOOLS) },
+    private val openVikingAccess: OpenVikingRunAccess? = null,
+    explicitStoreSource: (String) -> OpenVikingExplicitStore? = { null },
     private val screenshotExcludedPackages: () -> Set<String> = { emptySet() },
     private val screenObservationProvider: (
         (AgentScreenObservationContract.Options) -> RootShellDeviceController.Observation
@@ -107,6 +120,8 @@ internal class AgentLocalTools(
     browserSession: AgentBrowserSession? = null,
     browserSessionProvider: (() -> AgentBrowserSession)? = null,
     terminalExecutionContextOverride: TerminalExecutionContext? = null,
+    private val onRootChecked: () -> Unit = {},
+    private val originConversationId: String? = null,
 ) : AgentModelClient.ToolExecutor, AutoCloseable {
 
     private val closed = AtomicBoolean(false)
@@ -143,19 +158,55 @@ internal class AgentLocalTools(
         runtimeConfig = { runBlocking { WebToolsSettingsRepository.resolveRuntimeConfig(context) } },
     )
     val terminalExecutionContext = terminalExecutionContextOverride ?: TerminalExecutionContext.capture(context)
+    private val recipeStore by lazy { AgentToolRecipeRepository.get(context) }
+    private val selfAuthorTools by lazy { AgentSelfAuthorTools(recipeStore, rootAvailable, recipeGroupsDeferred) }
+    private val recipeExecutor by lazy {
+        AgentToolRecipeExecutor(context, rootCommandExecutor, recipeStore, rootAvailable, ::recipeStepAllowed)
+    }
+
+    fun recipeSnapshot(rootAvailable: Boolean): RecipeRunSnapshot =
+        RecipeRunSnapshot.load(recipeStore, rootAvailable, toolEnabled = isToolEnabled)
+
+    private fun recipeStepAllowed(step: ToolRecipeStep): Boolean = when (step) {
+        is ToolRecipeStep.HttpRequest -> browserToolsEnabled() && isToolEnabled("fetch_url")
+        is ToolRecipeStep.RootShell -> terminalToolsEnabled() && isToolEnabled("terminal")
+        is ToolRecipeStep.FileRead -> terminalToolsEnabled() && isToolEnabled("read_file")
+        is ToolRecipeStep.FileWrite -> terminalToolsEnabled() && isToolEnabled("write_file")
+        is ToolRecipeStep.SettingsRead -> deviceSensitiveReadToolsEnabled() && isToolEnabled("get_setting")
+        is ToolRecipeStep.ContentQuery -> deviceSensitiveReadToolsEnabled()
+        is ToolRecipeStep.SettingsWrite -> deviceSensitiveActionToolsEnabled() && isToolEnabled("set_setting")
+        is ToolRecipeStep.Compose, is ToolRecipeStep.Literal -> true
+    }
+
+    private fun executeRecipe(toolName: String, args: JSONObject): AgentModelClient.ToolResult {
+        val name = toolName.removePrefix(ToolRecipeConstants.TOOL_PREFIX)
+        val recipe = recipeStore.find(name)
+            ?: return textResult(errorResult("RECIPE_NOT_FOUND", "配方「$name」已被删除"))
+        if (!recipe.enabled) return textResult(errorResult("RECIPE_DISABLED", "配方「$name」已停用"))
+        if (!rootAvailable() && name in recipeStore.rootDependentRecipes(recipeStore.all())) {
+            return textResult(errorResult("ROOT_REQUIRED", "该配方需要 Root 授权，本次未执行"))
+        }
+        return AgentModelClient.ToolResult(recipeExecutor.execute(recipe, args))
+    }
+
+    private val runSharedMounts by lazy { SharedFolderMounts.current() }
+    private val privateMemoryFiles = PrivateMemoryFiles(context)
     private val terminalController = RootShellTerminalController(
         logger = logger,
+        privateMemoryFiles = privateMemoryFiles,
         rootAvailable = rootAvailable,
         executionContext = terminalExecutionContext,
+        origin = originConversationId?.takeIf(String::isNotBlank)?.let { JobOrigin(it, browserRunId) },
         backgroundJobs = TerminalRuntime.backgroundJobs(context),
         detachedSupervisor = DetachedTaskSupervisor(
             logger = logger,
             recordsFile = DetachedTaskSupervisor.defaultRecordsFile(context),
             linuxRootfsPath = terminalExecutionContext.linuxRootfsPath,
-            linuxSharedMountsProvider = { SharedFolderMounts.current() },
+            linuxSharedMountsProvider = { runSharedMounts },
             rootAvailable = rootAvailable,
+            rootAvailabilityPending = { io.github.mangi.eta.agent.terminal.TerminalRuntime.rootAvailabilityPending },
         ),
-        linuxSharedMountsProvider = { SharedFolderMounts.current() },
+        linuxSharedMountsProvider = { runSharedMounts },
     )
     private val guiTools = GuiInteractionTools(
         context = context,
@@ -190,15 +241,20 @@ internal class AgentLocalTools(
     )
     private val mindTools = MindToolsExecutor(
         context = context,
-        memoryToolsEnabled = memoryToolsEnabled,
+        policy = memoryPolicy,
         writable = memoryWritable,
     )
+
+    private val remoteTools = OpenVikingTools(context, explicitStoreSource, supportsImageInput, openVikingAccess) {
+        memoryPolicy().openViking
+    }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         guiTools.clearObservation()
         if (browserSessionRef.isInitialized()) browserSessionRef.value.interruptAgentAction(browserRunId)
         webTools.close()
+        remoteTools.close()
         terminalController.interruptAll()
         deviceController.close()
         appFunctionsTool.close()
@@ -277,7 +333,23 @@ internal class AgentLocalTools(
                     )
                 }
             }
+            val recipeCall = toolCall.name.startsWith(ToolRecipeConstants.TOOL_PREFIX)
+            if ((recipeCall || toolCall.name in AgentRecipeToolCatalog.names) &&
+                (!memoryWritable || !recipeToolsEnabled())
+            ) {
+                return@runCatching textResult(errorResult("RECIPES_UNAVAILABLE", "当前会话未启用自建工具"))
+            }
+            if (toolCall.name == AgentRecipeToolCatalog.AUTHOR_TOOL &&
+                args.optString("action").trim().equals("delete", ignoreCase = true) &&
+                !isToolEnabled(AgentRecipeToolCatalog.DELETE_RECIPE)
+            ) {
+                return@runCatching textResult(errorResult("TOOL_DISABLED", "配方删除工具已关闭，本次未执行"))
+            }
+            if (recipeCall) return@runCatching executeRecipe(toolCall.name, args)
             when (effectiveName) {
+                in AgentRecipeToolCatalog.names -> AgentModelClient.ToolResult(
+                    checkNotNull(selfAuthorTools.execute(toolCall.name, args)),
+                )
                 "get_current_context" -> textResult(DeviceContextTool.current(context))
                 "search_apps" -> textResult(appLaunchTools.searchApps(args))
                 "launch_app" -> {
@@ -339,11 +411,16 @@ internal class AgentLocalTools(
                 in DEVICE_TOOL_NAMES ->
                     structuredDeviceTools.execute(effectiveName, args)
                         ?: textResult(errorResult("UNKNOWN_TOOL", "未知设备工具"))
-                "read_image" -> fileVisionTool { imageTools.readImage(args) }
+                "read_image" -> fileVisionTool {
+                    val path = args.optString("path").removePrefix("file://")
+                    if (path.startsWith('/') && privateMemoryFiles.blocks(java.io.File(path))) {
+                        textResult(errorResult(PrivateMemoryFiles.CODE, PrivateMemoryFiles.MESSAGE))
+                    } else imageTools.readImage(args)
+                }
                 in AgentTerminalToolCatalog.names -> textResult(
                     terminalTool {
                         if (effectiveName == "terminal" && args.optString("action").equals("check_root", ignoreCase = true)) {
-                            checkRoot()
+                            try { checkRoot() } finally { onRootChecked() }
                         } else {
                             terminalController.executeTool(effectiveName, args)
                         }
@@ -353,6 +430,7 @@ internal class AgentLocalTools(
                 "memory_get" -> textResult(memoryGet(args))
                 "memory_write" -> textResult(memoryWrite(args))
                 in AgentMindToolCatalog.names -> textResult(mindTools.execute(effectiveName, args))
+                in AgentOpenVikingToolCatalog.names -> remoteTools.execute(toolCall)
                 "skills_list" -> textResult(skillTools.list(args))
                 "skills_read" -> textResult(skillTools.read(args))
                 "skills_read_resource" -> textResult(skillTools.readResource(args))
@@ -368,6 +446,11 @@ internal class AgentLocalTools(
             }
         }.getOrElse { throwable ->
             if (throwable is AgentRunCancelledException) throw throwable
+            if (toolCall.name in AgentOpenVikingToolCatalog.names) {
+                return@getOrElse AgentModelClient.ToolResult(
+                    errorResult("OPENVIKING_FAILED", "OpenViking operation failed"),
+                )
+            }
             textResult(
                 errorResult(
                     code = when (throwable) {
@@ -438,15 +521,26 @@ internal class AgentLocalTools(
     }
 
     private fun memoryToolPermissionError(toolName: String): AgentModelClient.ToolResult? {
-        if ((toolName == "memory_write" || toolName in AgentMindToolCatalog.writeNames) && !memoryWritable) {
-            return AgentModelClient.ToolResult(
-                content = errorResult("REAL_MEMORY_READ_ONLY", "角色会话的现实记忆只读；剧情请使用角色记忆工具"),
-            )
+        if (toolName !in MEMORY_TOOL_NAMES) return null
+        val access = memoryPolicy()
+        fun denied(code: String, message: String) = AgentModelClient.ToolResult(errorResult(code, message))
+        if (toolName in AgentOpenVikingToolCatalog.names) {
+            if (openVikingAccess == null || (!memoryWritable && toolName in AgentOpenVikingToolCatalog.writes)) {
+                return denied("OPENVIKING_UNAVAILABLE", "OpenViking is unavailable in this session")
+            }
+            return if (access.openViking) null else denied("MEMORY_DISABLED", "OpenViking is not selected")
         }
-        if (toolName !in MEMORY_TOOL_NAMES || memoryToolsEnabled()) return null
-        return AgentModelClient.ToolResult(
-            content = errorResult("MEMORY_DISABLED", "记忆已在设置中关闭"),
-        )
+        if ((toolName == "memory_write" || toolName in AgentMindToolCatalog.writeNames) && !memoryWritable) {
+            return denied("REAL_MEMORY_READ_ONLY", "本次任务只允许读取记忆")
+        }
+        if (toolName in AgentMindToolCatalog.names) {
+            return if (access.mindEnabled) null else denied("MIND_DISABLED", "主动心智已关闭")
+        }
+        return when {
+            access.local -> null
+            access.openViking -> denied("MEMORY_REPLACED_BY_OPENVIKING", "OpenViking is the selected memory system")
+            else -> denied("MEMORY_DISABLED", "本地记忆已在设置中关闭")
+        }
     }
 
     private fun memoryGet(args: JSONObject): String = try {
@@ -627,6 +721,6 @@ internal class AgentLocalTools(
         val DEVICE_TOOL_NAMES =
             DEVICE_DIRECT_TOOL_NAMES + DEVICE_SENSITIVE_READ_TOOL_NAMES +
                 DEVICE_SENSITIVE_ACTION_TOOL_NAMES
-        val MEMORY_TOOL_NAMES = setOf("memory_get", "memory_write") + AgentMindToolCatalog.names
+        val MEMORY_TOOL_NAMES = setOf("memory_get", "memory_write") + AgentMindToolCatalog.names + AgentOpenVikingToolCatalog.names
     }
 }

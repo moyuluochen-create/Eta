@@ -1,13 +1,24 @@
 package io.github.mangi.eta.data.repository
 
 import io.github.mangi.eta.agent.model.provider.AgentModelClient.ConversationMessage
-import io.github.mangi.eta.agent.roleplay.RoleplayMessageState
 import io.github.mangi.eta.data.model.ConversationBranchMessage
 import org.json.JSONArray
 
 internal class ConversationBranchUnavailable : IllegalStateException("conversation_branch_unavailable")
 
 internal object ConversationBranchBoundary {
+    /** A present target must still have a valid, closed boundary inside the compacted history. */
+    fun compactedPrefix(
+        messages: List<ConversationBranchMessage>,
+        history: List<ConversationMessage>,
+        targetId: String,
+    ): List<ConversationMessage>? {
+        if (history.none { it.contextSummary }) return null
+        if (history.none { matchesTarget(it, targetId) }) return null
+        val prefix = resolvePrefix(messages, history, targetId) ?: throw ConversationBranchUnavailable()
+        return prefix.takeIf(::summaryFits)
+    }
+
     fun eligibleMessageIds(messages: List<ConversationBranchMessage>, running: Boolean = false): Set<String> = buildSet {
         var candidate: String? = null
         for (message in messages) {
@@ -29,23 +40,26 @@ internal object ConversationBranchBoundary {
     fun resolve(
         messages: List<ConversationBranchMessage>,
         journal: List<ConversationMessage>,
-        roleplay: RoleplayMessageState,
         targetId: String,
-    ): List<ConversationMessage> = resolveOrNull(messages, journal, roleplay, targetId)
+    ): List<ConversationMessage> = resolveOrNull(messages, journal, targetId)
         ?: throw ConversationBranchUnavailable()
 
     fun resolveOrNull(
         messages: List<ConversationBranchMessage>,
         journal: List<ConversationMessage>,
-        roleplay: RoleplayMessageState,
+        targetId: String,
+    ): List<ConversationMessage>? =
+        resolvePrefix(messages, journal, targetId)
+            ?.takeIf(::summaryFits)
+
+    private fun resolvePrefix(
+        messages: List<ConversationBranchMessage>,
+        journal: List<ConversationMessage>,
         targetId: String,
     ): List<ConversationMessage>? {
         if (targetId !in eligibleMessageIds(messages)) return null
-        val transcriptId = roleplay.links[targetId]?.transcriptMessageId
         val matches = journal.withIndex().filter { (_, message) ->
-            message.role == "assistant" && message.messageId.isNotBlank() &&
-                if (transcriptId != null) message.messageId == transcriptId
-                else targetId == message.messageId || targetId.startsWith("${message.messageId}-")
+            matchesTarget(message, targetId)
         }
         val longest = matches.maxOfOrNull { it.value.messageId.length }
         val exact = matches.filter { it.value.messageId.length == longest }
@@ -54,13 +68,21 @@ internal object ConversationBranchBoundary {
         if (tail.any { it.role == "assistant" || it.role == "tool" }) return null
         val prefix = journal.take(end + 1)
         val last = prefix.lastOrNull() ?: return null
-        if (last.role != "assistant" || (last.content.isBlank() && last.contentJson.isBlank())) {
+        val hasContent = last.content.isNotBlank() || last.contentJson.isNotBlank() && last.contentJson != "null"
+        if (last.role != "assistant" || !hasContent) {
             return null
         }
-        val turns = prefix.sumOf { it.compactedUserTurns + if (it.role == "user") 1 else 0 }
-        if (prefix.any { it.contextSummary && it.summaryThroughUserTurn > turns }) return null
         if (!hasClosedTools(prefix)) return null
         return prefix
+    }
+
+    private fun matchesTarget(message: ConversationMessage, targetId: String): Boolean =
+        message.role == "assistant" && message.messageId.isNotBlank() &&
+            (targetId == message.messageId || targetId.startsWith("${message.messageId}-"))
+
+    private fun summaryFits(prefix: List<ConversationMessage>): Boolean {
+        val turns = prefix.sumOf { it.compactedUserTurns + if (it.role == "user") 1 else 0 }
+        return prefix.none { it.contextSummary && it.summaryThroughUserTurn > turns }
     }
 
     private fun hasClosedTools(messages: List<ConversationMessage>): Boolean {
@@ -88,7 +110,7 @@ internal object ConversationBranchBoundary {
 
     fun remapId(branchId: String, messageId: String): String {
         if (messageId.isBlank()) return messageId
-        val prefix = listOf("assistant-", "user-", "greeting-").firstOrNull(messageId::startsWith).orEmpty()
+        val prefix = listOf("assistant-", "user-").firstOrNull(messageId::startsWith).orEmpty()
         return "$prefix$branchId-${messageId.removePrefix(prefix)}"
     }
 }

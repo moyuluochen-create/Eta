@@ -10,6 +10,7 @@ import io.github.mangi.eta.agent.runtime.ipc.AgentEvent
 import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeClient
 import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
 import io.github.mangi.eta.config.Prefs
+import io.github.mangi.eta.data.datastore.SettingsDataStore
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.AppStrings
 import io.github.mangi.eta.core.safeLogType
@@ -56,6 +57,7 @@ internal object MindDeepResearchRunner {
         nowMs: Long = System.currentTimeMillis(),
     ): ProactiveDispatchItem? = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        if (!SettingsDataStore.memoryPolicy().mindEnabled) return@withContext null
         val baseConfig = resolveResearchModelConfig() ?: return@withContext null
 
         val dispatchId = UUID.randomUUID().toString()
@@ -150,7 +152,7 @@ internal object MindDeepResearchRunner {
             runCatching { runtimeClient.cancelRun(runId) }
         }
         val runResult = (outcome as? AgentRuntimeClient.RunOutcome.Completed)?.result
-        if (runResult == null || !runResult.ok || timedOut.get()) {
+        if (runResult == null || !runResult.ok || timedOut.get() || !SettingsDataStore.memoryPolicy().mindEnabled) {
             runCatching { AgentRunArchiveStore.remove(appContext, runId) }
             return@withContext null
         }
@@ -313,6 +315,7 @@ internal object MindDeepResearchRunner {
             appendLine("核实目标：")
             appendLine(candidate.question)
             appendLine()
+            appendLine("只核实当前关注事项，不能访问本地长期记忆。提醒策略仅用于决定本次提醒的时机与形式。")
             if (rapportExcerpt.isNotBlank()) {
                 appendLine("<user_rapport_preferences>")
                 appendLine(rapportExcerpt)

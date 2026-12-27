@@ -16,8 +16,8 @@ internal object MindMarkdownStructuredCodec {
 
     const val RAPPORT_DOCUMENT_TITLE = "提醒偏好"
     const val RAPPORT_SECTION_BOUNDARIES = "打扰时机"
-    const val RAPPORT_SECTION_STYLE = "回复风格"
-    const val RAPPORT_SECTION_CALIBRATION = "偏好记录"
+    const val RAPPORT_SECTION_STYLE = "提醒方式"
+    const val RAPPORT_SECTION_CALIBRATION = "提醒反馈"
 
     private val LEGACY_HEADING_ALIASES: Map<String, String> = mapOf(
         "正在关注" to FOCUS_DOCUMENT_TITLE,
@@ -28,6 +28,8 @@ internal object MindMarkdownStructuredCodec {
         "搁置想法" to FOCUS_SECTION_SEEDS,
         "相处分寸" to RAPPORT_DOCUMENT_TITLE,
         "主动开口与静默边界" to RAPPORT_SECTION_BOUNDARIES,
+        "回复风格" to RAPPORT_SECTION_STYLE,
+        "偏好记录" to RAPPORT_SECTION_CALIBRATION,
         "研究与汇报风格" to RAPPORT_SECTION_STYLE,
         "近期反馈校准" to RAPPORT_SECTION_CALIBRATION,
     )
@@ -37,8 +39,10 @@ internal object MindMarkdownStructuredCodec {
             "- 有新进展、时间冲突或实用发现时再主动提醒，平时保持安静。",
         "- 夜间休息与高频专注时段优先将结论沉淀为首页留笺与研究简报，不发普通通知打断。" to
             "- 夜间休息或忙碌时先放在首页卡片里，不发系统通知打扰。",
+        "- 直接先说结论，区分已确认的事实和网上的参考信息，对比方案时附上依据。" to
+            "- 提醒时先简述新进展和时间，附上核实依据。",
         "- 结论前置，区分本机已核实事实与外部检索参考，涉及技术或方案对比时附具体依据。" to
-            "- 直接先说结论，区分已确认的事实和网上的参考信息，对比方案时附上依据。",
+            "- 提醒时先简述新进展和时间，附上核实依据。",
     )
 
     fun canonicalizeSectionTitle(raw: String): String {
@@ -151,7 +155,7 @@ internal object MindMarkdownStructuredCodec {
         appendLine("- 夜间休息或忙碌时先放在首页卡片里，不发系统通知打扰。")
         appendLine()
         appendLine("## $RAPPORT_SECTION_STYLE")
-        appendLine("- 直接先说结论，区分已确认的事实和网上的参考信息，对比方案时附上依据。")
+        appendLine("- 提醒时先简述新进展和时间，附上核实依据。")
         appendLine()
         append("## $RAPPORT_SECTION_CALIBRATION")
     }

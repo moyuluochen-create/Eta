@@ -1,5 +1,7 @@
 package io.github.mangi.eta.data.repository
 
+import io.github.mangi.eta.data.model.MemoryBackend
+
 import android.app.Application
 import android.content.Context
 import io.github.mangi.eta.data.datastore.SettingsDataStore
@@ -25,7 +27,7 @@ class SpeechSettingsRepositoryTest {
             autoSpeak = true, recognitionEnabled = false)
         SpeechSettingsRepository.save(speech)
         assertEquals(speech, SpeechSettingsRepository.settings())
-        SettingsDataStore.updateSettings { it.copy(memoryEnabled = !before.memoryEnabled) }
+        SettingsDataStore.updateSettings { it.copy(memoryBackend = if (before.memoryBackend == MemoryBackend.OFF) MemoryBackend.LOCAL else MemoryBackend.OFF) }
         assertEquals(speech, SpeechSettingsRepository.settings())
         assertEquals(before.appearance, SettingsDataStore.settings().appearance)
         assertEquals(before.selectedProviderId, SettingsDataStore.settings().selectedProviderId)

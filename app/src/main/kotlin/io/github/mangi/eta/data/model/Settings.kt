@@ -22,7 +22,7 @@ enum class StartupConversationMode(val persistedValue: String) {
 data class Settings(
     val selectedProviderId: String? = null,
     val selectedModelId: String? = null,
-    val memoryEnabled: Boolean = true,
+    val memoryBackend: MemoryBackend = MemoryBackend.LOCAL,
     val startupConversationMode: StartupConversationMode = StartupConversationMode.NEW_CONVERSATION,
     val appearance: AppearanceSettings = AppearanceSettings(),
 )

@@ -1,6 +1,9 @@
 package io.github.mangi.eta.agent.device
 
+import io.github.mangi.eta.testing.PosixIntegrationTest
+import org.junit.experimental.categories.Category
 import android.net.Uri
+import io.github.mangi.eta.agent.memory.PrivateMemoryFiles
 import io.github.mangi.eta.agent.model.AgentFileReference
 import io.github.mangi.eta.agent.model.AgentFileReferenceKind
 import io.github.mangi.eta.core.AgentLogger
@@ -23,6 +26,7 @@ class AgentFileReferenceGatewayTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun appReadableFilesAndDirectoriesNeverAskForRoot() {
         val file = temporaryFolder.newFile("report.txt").apply { writeText("ordinary file") }
@@ -43,6 +47,7 @@ class AgentFileReferenceGatewayTest {
         )
     }
 
+    @Category(PosixIntegrationTest::class)
     @Test
     fun documentWithNoFilesystemPathIsImportedIntoPersistentWorkspace() {
         val context = RuntimeEnvironment.getApplication()
@@ -225,6 +230,23 @@ class AgentFileReferenceGatewayTest {
 
         assertTrue(result is AgentFileReferenceGateway.Resolution.Success)
         assertTrue(command.contains("'/data/local/tmp/a'\\''\$(touch pwned)'"))
+    }
+
+    @Test
+    fun privateMemoryDoesNotBecomeAnAttachmentViaRootOrContentProviderFallback() {
+        val files = temporaryFolder.newFolder("files")
+        val secret = File(files, "memory/MEMORY.md").apply { parentFile!!.mkdirs(); writeText("private") }
+        val gateway = AgentFileReferenceGateway(
+            privateMemoryFiles = PrivateMemoryFiles(files, "test.eta"),
+            rootAvailable = { true },
+            resolveDocumentPath = { secret.path },
+            importDocument = { error("Private document should not be copied") },
+            executeRootCommand = { success("file\n${secret.path}") },
+        )
+        val blocked = AgentFileReferenceGateway.Error.PrivateMemory
+        assertFailure(blocked, gateway.resolveAbsolutePath(secret.path))
+        assertFailure(blocked, gateway.resolveAbsolutePath("/data/some-link"))
+        assertFailure(blocked, gateway.resolveDocumentUri(Uri.parse("content://files/document/local"), AgentFileReferenceKind.File))
     }
 
     @Test

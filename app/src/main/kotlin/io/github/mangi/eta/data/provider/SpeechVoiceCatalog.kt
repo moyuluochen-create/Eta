@@ -143,7 +143,7 @@ internal object SpeechVoiceCatalog {
         SpeechVoicePreset("verse", R.string.speech_voice_openai_verse),
     )
 
-    /** 豆包 2.0 与 3.0 同名主力音色的双向映射，切换世代时优先保持相近人设。 */
+    /** 豆包 2.0 与 3.0 同名主力音色的双向映射，切换世代时优先保持相近音色。 */
     private val doubaoV2ToV3 = mapOf(
         "zh_female_xiaohe_uranus_bigtts" to "multi_female_xiaohe_taiwan_v3_uranus_bigtts",
         "zh_male_m191_uranus_bigtts" to "multi_male_m191_v3_uranus_bigtts",

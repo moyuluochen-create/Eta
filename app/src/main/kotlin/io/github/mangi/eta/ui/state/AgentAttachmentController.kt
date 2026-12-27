@@ -145,7 +145,7 @@ internal class AgentAttachmentController(
 
     fun attachFilePath(path: String) {
         resolveAndAttachFileReferences {
-            listOf(AgentFileReferenceGateway(AndroidAgentLogger).resolveAbsolutePath(path))
+            listOf(AgentFileReferenceGateway(appContext, AndroidAgentLogger).resolveAbsolutePath(path))
         }
     }
 
@@ -162,7 +162,6 @@ internal class AgentAttachmentController(
     fun acceptSharedContent(request: IncomingShareRequest) {
         val home = currentHomeState()
         val canReuseCurrentDraft = home.isConversationLoaded &&
-            home.roleplay == null &&
             selectedConversationId()?.startsWith(AgentConversationIdentity.EXTERNAL_ARCHIVE_PREFIX) != true &&
             home.messages.isEmpty() &&
             !home.hasEarlierMessages &&
@@ -395,6 +394,7 @@ internal class AgentAttachmentController(
                 appContext.getString(R.string.state_ui_the_selected_project_type_does_not_match_3a5c49)
             AgentFileReferenceGateway.Error.RootUnavailable ->
                 appContext.getString(R.string.state_ui_root_is_not_available_and_the_path_cannot_be_ver_fc4c81)
+            AgentFileReferenceGateway.Error.PrivateMemory,
             AgentFileReferenceGateway.Error.AccessDenied ->
                 appContext.getString(R.string.capability_import_denied)
             AgentFileReferenceGateway.Error.ImportFailed ->

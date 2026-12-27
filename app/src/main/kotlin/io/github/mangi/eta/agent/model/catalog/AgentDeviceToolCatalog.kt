@@ -241,7 +241,7 @@ internal object AgentDeviceToolCatalog {
         name = AgentConsolidatedTools.PERSONAL_SEARCH.name,
         description = "检索手机多源个人数据（按 source 选择数据源）。通知类：notification_history 查近 7 天全部通知历史" +
             "（含已划掉，了解近期消息优先），active_notifications 仅查此刻状态栏残留。" +
-            "历史索引源返回 ref 可传给 read_personal_item 读详情；不读取 Agent 的 MEMORY.md（用 memory_get），日程和便签请用 calendar/note。",
+            "历史索引源返回 ref 可传给 read_personal_item 读详情；不读取 Agent 的长期记忆，日程和便签请用 calendar/note。",
         properties = properties(
             "source" to enumString(
                 "数据源：notification_history 近7天通知历史；active_notifications 当前状态栏通知；messages 短信；contacts 联系人；" +

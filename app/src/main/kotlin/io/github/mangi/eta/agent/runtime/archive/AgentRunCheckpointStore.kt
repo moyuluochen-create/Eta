@@ -1,6 +1,8 @@
 package io.github.mangi.eta.agent.runtime.archive
 
+import io.github.mangi.eta.agent.runtime.ipc.AgentUiHandoffPayload
 import android.content.Context
+import androidx.room.withTransaction
 import io.github.mangi.eta.agent.model.AgentContextSnapshot
 import io.github.mangi.eta.agent.model.AgentConversationCodec
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
@@ -30,7 +32,6 @@ internal object AgentRunCheckpointStore {
         val contextSnapshot: AgentContextSnapshot? = null,
         val operation: String = AgentRuntimeWire.OP_CHAT,
         val transcript: List<AgentModelClient.ConversationMessage> = emptyList(),
-        val rewriteTargetMessageId: String? = null,
     )
 
     fun start(
@@ -48,7 +49,6 @@ internal object AgentRunCheckpointStore {
                     runId = runId,
                     ownerInstanceId = ownerInstanceId,
                     operation = request.operation,
-                    rewriteTargetMessageId = request.rewriteTargetMessageId,
                     handoffId = handoff.id,
                     handoffSource = handoff.source,
                     handoffPayload = handoff.payload,
@@ -94,7 +94,6 @@ internal object AgentRunCheckpointStore {
                         ownerInstanceId = stored.run.ownerInstanceId,
                         contextSnapshot = AgentContextSnapshot.decode(stored.run.contextSnapshotJson),
                         operation = stored.run.operation,
-                        rewriteTargetMessageId = stored.run.rewriteTargetMessageId,
                         transcript = AgentToolBatchRecovery.completeInterrupted(AgentConversationCodec.decodeTranscript(stored.run.transcriptJson)),
                         handoff = AgentRuntimeWire.EntryHandoff(
                             id = stored.run.handoffId,
@@ -112,6 +111,25 @@ internal object AgentRunCheckpointStore {
                 }
                 .toList()
         }
+
+    /** Keep accepted notices recoverable even if the run dies before its next model round. */
+    fun saveSupplements(context: Context, request: AgentRuntimeWire.RunRequest) {
+        val handoff = request.handoff?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE } ?: return
+        val updated = AgentUiHandoffPayload.from(handoff.payload).supplements
+        if (updated.none { it.source == AgentRuntimeWire.SUPPLEMENT_SOURCE_BACKGROUND_JOB }) return
+        runBlocking(Dispatchers.IO) {
+            val database = EtaDatabase.get(context.applicationContext)
+            database.withTransaction {
+                val dao = database.runtimeRunDao()
+                val raw = dao.inFlightHandoffPayload(request.runId) ?: return@withTransaction
+                val current = AgentUiHandoffPayload.from(raw)
+                val merged = (current.supplements + updated).distinctBy { it.index }.sortedBy { it.index }
+                if (merged != current.supplements) {
+                    dao.updateInFlightHandoffPayload(request.runId, current.copy(supplements = merged).toJson())
+                }
+            }
+        }
+    }
 
     fun saveTranscript(context: Context, runId: String, transcript: List<AgentModelClient.ConversationMessage>) {
         runBlocking(Dispatchers.IO) {

@@ -4,9 +4,9 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
-import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -21,22 +21,31 @@ import io.github.mangi.eta.data.model.AssistantOverlaySettings
 import io.github.mangi.eta.data.model.ConversationTitleSettings
 import io.github.mangi.eta.data.model.DEFAULT_APPEARANCE_DENSITY_SCALE
 import io.github.mangi.eta.data.model.ImageGenSettings
+import io.github.mangi.eta.data.model.MemoryBackend
+import io.github.mangi.eta.data.model.MemoryConfiguration
+import io.github.mangi.eta.data.model.MemoryPolicy
+import io.github.mangi.eta.data.model.OpenVikingSettings
+import io.github.mangi.eta.data.model.Settings
 import io.github.mangi.eta.data.model.SpeechSettings
 import io.github.mangi.eta.data.model.StartupConversationMode
 import io.github.mangi.eta.data.model.SubagentSettings
 import io.github.mangi.eta.data.model.WebToolsSettings
 import io.github.mangi.eta.data.model.normalizeAppearanceDensityScale
-import kotlinx.serialization.json.Json
-import io.github.mangi.eta.data.model.Settings
-import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import java.io.IOException
 
 internal object SettingsDataStore {
     private val SPEECH_SETTINGS = stringPreferencesKey("speech_settings_v1")
     private val WEB_TOOLS_SETTINGS = stringPreferencesKey("web_tools_settings_v1")
+    private val OPENVIKING_SETTINGS = stringPreferencesKey("openviking_settings_v1")
     private val IMAGE_GEN_SETTINGS = stringPreferencesKey("image_gen_settings_v1")
     private val SUBAGENT_SETTINGS = stringPreferencesKey("subagent_settings_v1")
     private val CONVERSATION_TITLE_SETTINGS = stringPreferencesKey("conversation_title_settings_v1")
@@ -46,6 +55,95 @@ internal object SettingsDataStore {
         ignoreUnknownKeys = true
         encodeDefaults = true
         coerceInputValues = true
+    }
+
+    // Read the old switches together, even when a caller saves unrelated preferences first.
+    // An unreadable selection or corrupt remote configuration must never unlock MEMORY.md.
+    internal fun Preferences.memoryBackend(): MemoryBackend {
+        this[MEMORY_BACKEND]?.let { stored ->
+            return MemoryBackend.entries.firstOrNull { it.name == stored } ?: MemoryBackend.OFF
+        }
+        if (this[MEMORY_ENABLED] == false) return MemoryBackend.OFF
+        val raw = this[OPENVIKING_SETTINGS] ?: return MemoryBackend.LOCAL
+        val legacy = runCatching { speechJson.parseToJsonElement(raw) as JsonObject }.getOrNull()
+            ?: return MemoryBackend.OFF
+        return when ((legacy["enabled"] as? JsonPrimitive)?.booleanOrNull) {
+            true -> MemoryBackend.OPENVIKING
+            false -> MemoryBackend.LOCAL
+            null -> MemoryBackend.OFF
+        }
+    }
+
+    private fun MutablePreferences.putBackend(backend: MemoryBackend) {
+        this[MEMORY_BACKEND] = backend.name
+        remove(MEMORY_ENABLED)
+    }
+
+    internal fun Preferences.mindSettingsSnapshot(): MindSettings {
+        val raw = this[MIND_SETTINGS] ?: return defaultMindSettingsFromPrefs()
+        return runCatching { speechJson.decodeFromString<MindSettings>(raw) }
+            .getOrElse { MindSettings(enabled = false) }
+    }
+
+    private fun Preferences.currentMemoryPolicy() = MemoryPolicy(memoryBackend(), mindSettingsSnapshot().enabled)
+
+    fun memoryConfigurationFlow(): Flow<MemoryConfiguration> {
+        ensureInitialized()
+        return dataStore.data.map { prefs ->
+            val policy = prefs.currentMemoryPolicy()
+            MemoryConfiguration(policy, prefs.openVikingSettings(policy.backend))
+        }.catch { cause ->
+            if (cause is IOException) emit(MemoryConfiguration(MemoryPolicy.NONE, OpenVikingSettings())) else throw cause
+        }.distinctUntilChanged()
+    }
+
+    fun memoryPolicyFlow(): Flow<MemoryPolicy> {
+        ensureInitialized()
+        return dataStore.data.map { it.currentMemoryPolicy() }.catch { cause ->
+            if (cause is IOException) emit(MemoryPolicy.NONE) else throw cause
+        }.distinctUntilChanged()
+    }
+
+    suspend fun memoryPolicy(): MemoryPolicy = memoryPolicyFlow().first()
+
+    suspend fun setMemoryBackend(backend: MemoryBackend) {
+        ensureInitialized()
+        dataStore.edit { it.putBackend(backend) }
+    }
+
+    suspend fun disconnectOpenViking() {
+        ensureInitialized()
+        dataStore.edit { prefs ->
+            if (prefs.memoryBackend() == MemoryBackend.OPENVIKING) prefs.putBackend(MemoryBackend.OFF)
+        }
+    }
+
+    internal fun Preferences.openVikingSettings(backend: MemoryBackend = memoryBackend()): OpenVikingSettings {
+        val stored = this[OPENVIKING_SETTINGS]?.let { raw ->
+            runCatching { speechJson.decodeFromString<OpenVikingSettings>(raw) }.getOrNull()
+        } ?: OpenVikingSettings()
+        return stored.copy(
+            enabled = backend == MemoryBackend.OPENVIKING,
+            scoreThreshold = stored.scoreThreshold.coerceIn(0.05, 0.10),
+        )
+    }
+
+    fun openVikingSettingsFlow(): Flow<OpenVikingSettings> {
+        ensureInitialized()
+        return dataStore.data.map { it.openVikingSettings() }.catch { cause ->
+            if (cause is IOException) emit(OpenVikingSettings()) else throw cause
+        }.distinctUntilChanged()
+    }
+
+    suspend fun openVikingSettings(): OpenVikingSettings = openVikingSettingsFlow().first()
+
+    suspend fun setOpenVikingSettings(settings: OpenVikingSettings, disconnect: Boolean = false) {
+        ensureInitialized()
+        dataStore.edit {
+            val selected = it.memoryBackend()
+            it.putBackend(if (disconnect && selected == MemoryBackend.OPENVIKING) MemoryBackend.OFF else selected)
+            it[OPENVIKING_SETTINGS] = speechJson.encodeToString(settings)
+        }
     }
 
     fun speechSettingsFlow(): Flow<SpeechSettings> {
@@ -165,15 +263,9 @@ internal object SettingsDataStore {
 
     fun mindSettingsFlow(): Flow<MindSettings> {
         ensureInitialized()
-        return dataStore.data
-            .catch { cause ->
-                if (cause is IOException) emit(emptyPreferences()) else throw cause
-            }
-            .map { prefs ->
-                prefs[MIND_SETTINGS]?.let { raw ->
-                    runCatching { speechJson.decodeFromString<MindSettings>(raw) }.getOrNull()
-                } ?: defaultMindSettingsFromPrefs()
-            }
+        return dataStore.data.map { it.mindSettingsSnapshot() }.catch { cause ->
+            if (cause is IOException) emit(MindSettings(enabled = false)) else throw cause
+        }.distinctUntilChanged()
     }
 
     suspend fun mindSettings(): MindSettings = mindSettingsFlow().first()
@@ -189,9 +281,7 @@ internal object SettingsDataStore {
         ensureInitialized()
         var resolved = defaultMindSettingsFromPrefs()
         dataStore.edit { prefs ->
-            val current = prefs[MIND_SETTINGS]?.let { raw ->
-                runCatching { speechJson.decodeFromString<MindSettings>(raw) }.getOrNull()
-            } ?: defaultMindSettingsFromPrefs()
+            val current = prefs.mindSettingsSnapshot()
             resolved = normalizeMindSettings(transform(current))
             prefs[MIND_SETTINGS] = speechJson.encodeToString(resolved)
         }
@@ -245,6 +335,7 @@ internal object SettingsDataStore {
     private val SELECTED_PROVIDER_ID = stringPreferencesKey("selected_provider_id")
     private val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
     private val OFFICIAL_MODEL_CATALOG_REVISION = intPreferencesKey("official_model_catalog_revision")
+    private val MEMORY_BACKEND = stringPreferencesKey("memory_backend")
     private val MEMORY_ENABLED = booleanPreferencesKey("memory_enabled")
     private val STARTUP_CONVERSATION_MODE = stringPreferencesKey("startup_conversation_mode")
     private val LINUX_DISTRIBUTION = stringPreferencesKey("linux_distribution")
@@ -282,14 +373,10 @@ internal object SettingsDataStore {
     fun settingsFlow(): Flow<Settings> {
         ensureInitialized()
         return dataStore.data
-            .catch { cause ->
-                if (cause is IOException) {
-                    emit(emptyPreferences())
-                } else {
-                    throw cause
-                }
-            }
             .map { preferences -> preferences.toSettings().also { cachedSettings = it } }
+            .catch { cause ->
+                if (cause is IOException) emit(Settings(memoryBackend = MemoryBackend.OFF)) else throw cause
+            }
     }
 
     suspend fun settings(): Settings = settingsFlow().first()
@@ -313,7 +400,7 @@ internal object SettingsDataStore {
             val updated = transform(current)
             prefs.putOrRemove(SELECTED_PROVIDER_ID, updated.selectedProviderId)
             prefs.putOrRemove(SELECTED_MODEL_ID, updated.selectedModelId)
-            prefs[MEMORY_ENABLED] = updated.memoryEnabled
+            prefs.putBackend(updated.memoryBackend)
             prefs[STARTUP_CONVERSATION_MODE] = updated.startupConversationMode.persistedValue
             prefs.putAppearance(updated.appearance)
         }
@@ -338,9 +425,6 @@ internal object SettingsDataStore {
             .map { prefs -> prefs[selectedModelByProviderKey(providerId)] }
             .first()
     }
-
-    fun memoryEnabledFlow(): Flow<Boolean> =
-        settingsFlow().map { it.memoryEnabled }
 
     fun startupConversationModeFlow(): Flow<StartupConversationMode> =
         settingsFlow().map { it.startupConversationMode }
@@ -404,10 +488,6 @@ internal object SettingsDataStore {
         }
     }
 
-    suspend fun setMemoryEnabled(enabled: Boolean) {
-        updateSettings { it.copy(memoryEnabled = enabled) }
-    }
-
     suspend fun setStartupConversationMode(mode: StartupConversationMode) {
         updateSettings { it.copy(startupConversationMode = mode) }
     }
@@ -447,7 +527,7 @@ internal object SettingsDataStore {
     private fun Preferences.toSettings(): Settings = Settings(
         selectedProviderId = this[SELECTED_PROVIDER_ID],
         selectedModelId = this[SELECTED_MODEL_ID],
-        memoryEnabled = this[MEMORY_ENABLED] ?: true,
+        memoryBackend = memoryBackend(),
         startupConversationMode = StartupConversationMode.fromPersistedValue(
             this[STARTUP_CONVERSATION_MODE],
         ),

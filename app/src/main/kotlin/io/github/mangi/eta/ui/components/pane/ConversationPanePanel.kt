@@ -122,7 +122,6 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
-import io.github.mangi.eta.ui.components.CharacterAvatar
 import io.github.mangi.eta.ui.components.TopLayer
 import io.github.mangi.eta.ui.components.captureGlassBackdrop
 import io.github.mangi.eta.ui.components.color
@@ -1467,11 +1466,6 @@ private fun ConversationHistoryRow(
     val titleColor = colors.onSurface
     val summaryColor = colors.onSurfaceVariantSummary
     val accentColor = colors.primary
-    val avatarBorderColor = if (isDark) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        Color.Black.copy(alpha = 0.08f)
-    }
 
     Box(
         modifier = Modifier
@@ -1527,18 +1521,6 @@ private fun ConversationHistoryRow(
                 }
             }
 
-            if (conversation.characterName != null) {
-                CharacterAvatar(
-                    name = conversation.characterName,
-                    avatarPath = conversation.characterAvatarPath,
-                    size = ConversationPanelMetrics.CharacterAvatarSize,
-                    shape = CircleShape,
-                    borderWidth = 0.5.dp,
-                    borderColor = avatarBorderColor,
-                )
-                Spacer(Modifier.width(ConversationPanelMetrics.CharacterAvatarGap))
-            }
-
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1553,11 +1535,7 @@ private fun ConversationHistoryRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                // 标题与角色名相同（如尚未发起首轮对话的角色会话）时不再重复第二行。
-                val subtitle = listOfNotNull(
-                    conversation.characterName?.takeIf { it != title },
-                    conversation.projectName?.takeIf { showProjectBadge },
-                ).joinToString(" · ")
+                val subtitle = conversation.projectName?.takeIf { showProjectBadge }.orEmpty()
                 if (subtitle.isNotEmpty()) {
                     Text(
                         text = subtitle,

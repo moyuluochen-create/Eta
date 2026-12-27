@@ -7,7 +7,7 @@ import org.junit.Test
 class SettingsTest {
     @Test
     fun memoryIsEnabledByDefault() {
-        assertTrue(Settings().memoryEnabled)
+        assertEquals(MemoryBackend.LOCAL, Settings().memoryBackend)
     }
 
     @Test

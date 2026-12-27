@@ -109,7 +109,6 @@ internal object AgentRunRecoveryCoordinator {
                 reasoningContent = reasoningContent,
                 contextSnapshot = AgentContextSnapshot.decode(contextSnapshotJson),
                 operation = operation,
-                rewriteTargetMessageId = rewriteTargetMessageId,
                 transcript = decodedTranscript,
             ),
             createdAt = createdAt,

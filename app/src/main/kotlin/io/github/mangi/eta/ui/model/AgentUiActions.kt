@@ -1,5 +1,6 @@
 package io.github.mangi.eta.ui.model
 
+import io.github.mangi.eta.data.model.MemoryBackend
 import io.github.mangi.eta.data.model.ReasoningEffort
 
 sealed interface AgentHomeAction {
@@ -26,7 +27,6 @@ sealed interface AgentHomeAction {
     data class DeleteMessage(val id: String) : AgentHomeAction
     data class RegenerateMessage(val id: String) : AgentHomeAction
     data class BranchConversation(val conversationId: String, val messageId: String) : AgentHomeAction
-    data class SelectReplyCandidate(val id: String, val index: Int) : AgentHomeAction
     data object OpenTools : AgentHomeAction
     data object OpenSkills : AgentHomeAction
     data object OpenPermissions : AgentHomeAction
@@ -68,8 +68,9 @@ sealed interface AgentSystemEnhanceAction {
 }
 
 sealed interface AgentMemoryAction {
+    data object OpenOpenVikingSettings : AgentMemoryAction
     data object NavigateBack : AgentMemoryAction
-    data class ToggleEnabled(val enabled: Boolean) : AgentMemoryAction
+    data class SelectBackend(val backend: MemoryBackend) : AgentMemoryAction
     data class DraftChanged(val content: String) : AgentMemoryAction
     data object Save : AgentMemoryAction
     data object Clear : AgentMemoryAction

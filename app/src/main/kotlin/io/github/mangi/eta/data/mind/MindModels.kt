@@ -26,7 +26,7 @@ internal enum class MindVolume(
         maxBytes = 128 * 1024,
     ),
 
-    /** 主动开口与静默边界、研究汇报风格及反馈自校准策略（`filesDir/mind/RAPPORT.md`）。 */
+    /** 提醒时机、形式与反馈校准策略（`filesDir/mind/RAPPORT.md`）。 */
     RAPPORT(
         wireName = "rapport",
         fileName = "RAPPORT.md",

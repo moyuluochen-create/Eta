@@ -10,6 +10,8 @@ import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeClient
 import io.github.mangi.eta.agent.tool.AgentConsolidatedTools
 import io.github.mangi.eta.agent.tool.AgentLocalTools
 import io.github.mangi.eta.config.Prefs
+import io.github.mangi.eta.data.datastore.SettingsDataStore
+import kotlinx.coroutines.currentCoroutineContext
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.AppStrings
 import io.github.mangi.eta.core.safeLogType
@@ -61,6 +63,7 @@ object MindPulseCoordinator {
     private val lastNotifScheduleMs = AtomicLong(0L)
 
     private val debounceLock = Any()
+    @Volatile private var activePulse: Job? = null
     private var sessionTailJob: Job? = null
     private var notificationTailJob: Job? = null
 
@@ -86,6 +89,11 @@ object MindPulseCoordinator {
         val appContext = context.applicationContext
         val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
         if (!Prefs.isMindEnabled()) {
+            synchronized(debounceLock) {
+                sessionTailJob?.cancel()
+                notificationTailJob?.cancel()
+            }
+            activePulse?.cancel()
             runCatching {
                 scheduler.cancel(JOB_ID_PERIODIC_PULSE)
                 scheduler.cancel(JOB_ID_IDLE_MAINTENANCE)
@@ -152,7 +160,7 @@ object MindPulseCoordinator {
 
     fun triggerManualPulse(context: Context) {
         val appContext = context.applicationContext
-        if (runningFlag.get()) return
+        if (!Prefs.isMindEnabled() || runningFlag.get()) return
         scope.launch {
             executePulseIfEligible(appContext, manualTrigger = true)
         }
@@ -295,6 +303,7 @@ object MindPulseCoordinator {
         appContext: Context,
         manualTrigger: Boolean,
     ) {
+        if (!SettingsDataStore.memoryPolicy().mindEnabled) return
         if (!manualTrigger) {
             val now = System.currentTimeMillis()
             if (now - MindTokenBudgetTracker.lastAutoPulseAtMs(appContext) < AUTO_PULSE_MIN_COOLDOWN_MS) {
@@ -308,7 +317,9 @@ object MindPulseCoordinator {
 
         pulseMutex.withLock {
             val startedAt = System.currentTimeMillis()
+            activePulse = currentCoroutineContext()[Job]
             try {
+                if (!SettingsDataStore.memoryPolicy().mindEnabled) return@withLock
                 if (!manualTrigger) {
                     MindTokenBudgetTracker.markAutoPulseRan(appContext, startedAt)
                 }
@@ -401,6 +412,7 @@ object MindPulseCoordinator {
                     ),
                 )
             } finally {
+                activePulse = null
                 runningFlag.set(false)
             }
         }
@@ -470,7 +482,6 @@ object MindPulseCoordinator {
             deviceDirectToolsEnabled = { true },
             deviceSensitiveReadToolsEnabled = { false },
             deviceSensitiveActionToolsEnabled = { true },
-            memoryToolsEnabled = { false },
             memoryWritable = false,
             virtualDisplayEnabled = { false },
             isToolEnabled = { true },
